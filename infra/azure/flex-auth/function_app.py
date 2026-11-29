@@ -20,15 +20,31 @@ from authlib.integrations.requests_client import OAuth2Session
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceModifiedError, ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
-from flask import Flask, jsonify, make_response, redirect, render_template, request, session, url_for
+from flask import Flask, g, jsonify, make_response, redirect, render_template, request, session, url_for
 from joserfc.errors import JoseError
 from requests.exceptions import RequestException
 
 from azure_storage import runtime_identity, storage_endpoint
+from directory_snapshot import pin_generation
 from member_desk import DESK_COOKIE, DESK_SESSION_AGE, PREVIOUS_DESK_COOKIE, desk_cipher, desk_identity, exact_members
 from membership import expertise_key, lookup_member_key, normalize_email, roster_lookup_key
 
 web = Flask(__name__)
+
+
+@web.before_request
+def begin_directory_request():
+    g.directory_generation = pin_generation()
+    g.directory_generation.__enter__()
+
+
+@web.teardown_request
+def end_directory_request(_error):
+    scope = g.pop("directory_generation", None)
+    if scope is not None:
+        scope.__exit__(None, None, None)
+
+
 web.config.update(
     SECRET_KEY=os.environ["GMG_FLEX_SESSION_SECRET"],
     SESSION_COOKIE_NAME="__Host-gmg-flex-oauth",

@@ -3,7 +3,7 @@ WORKDIR /app
 COPY ai_agent.py member_enrichment.py people_match.py api.py directory_snapshot.py ./
 COPY azure_storage.py inference_budget.py hosted_inference.py ./
 COPY membership.py expertise.py expertise_catalog.json ./
-COPY whatsapp_pilot.py seed_local_directory.py ./
+COPY whatsapp_pilot.py seed_local_directory.py paired_directory.py ./
 
 FROM python:3.11-slim-bookworm AS azure-deps
 WORKDIR /build
