@@ -5,8 +5,13 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
+from time import monotonic
 
-from azure.core.exceptions import ResourceExistsError
+from azure.core import MatchConditions
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
 
 from azure_storage import runtime_identity, storage_endpoint
@@ -69,14 +74,70 @@ def read_blob(container, name: str, limit: int) -> bytes:
     return contents
 
 
-def current_snapshot_digest(container) -> str:
-    manifest = json.loads(read_blob(container, MANIFEST, 4096))
+def validate_manifest(manifest: dict) -> dict:
     if not isinstance(manifest, dict) or manifest.get("version") != 1:
         raise ValueError("Invalid directory manifest.")
-    digest = manifest.get("sha256")
-    if not isinstance(digest, str):
-        raise ValueError("Invalid snapshot digest.")
-    return digest
+    snapshot_name(manifest.get("sha256"))
+    return manifest
+
+
+def observe_manifest(container, *, missing_ok=False):
+    """Read content and ETag from the same download."""
+    try:
+        download = container.download_blob(MANIFEST, offset=0, length=4097)
+        contents = download.readall()
+    except ResourceNotFoundError:
+        if missing_ok:
+            return None, None
+        raise
+    if len(contents) > 4096:
+        raise ValueError("Directory manifest exceeds its size limit.")
+    return validate_manifest(json.loads(contents)), download.properties.etag
+
+
+def encode_json(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def update_manifest(container, manifest: dict, etag: str | None) -> None:
+    options = {} if etag is None else {"etag": etag, "match_condition": MatchConditions.IfNotModified}
+    container.upload_blob(MANIFEST, encode_json(manifest), overwrite=etag is not None, **options)
+
+
+def current_snapshot_digest(container) -> str:
+    return validate_manifest(json.loads(read_blob(container, MANIFEST, 4096)))["sha256"]
+
+
+_request_generation = ContextVar("directory_request_generation", default=None)
+
+
+@contextmanager
+def pin_generation():
+    token = _request_generation.set({})
+    try:
+        yield
+    finally:
+        _request_generation.reset(token)
+
+
+@lru_cache(maxsize=1)
+def _cached_manifest(period: int, connection: str | None) -> dict:
+    return validate_manifest(json.loads(read_blob(snapshot_container(connection), MANIFEST, 4096)))
+
+
+def reader_manifest(connection: str | None = None) -> dict:
+    pinned = _request_generation.get()
+    if pinned is not None and connection in pinned:
+        return pinned[connection]
+    manifest = _cached_manifest(int(monotonic() // 30), connection)
+    if pinned is not None:
+        pinned[connection] = manifest
+    return manifest
+
+
+def require_legacy(manifest: dict | None) -> None:
+    if manifest is not None and "roster_sha256" in manifest:
+        raise ValueError("A paired generation requires a paired update.")
 
 
 def load_snapshot_version(container, digest: str) -> dict:
@@ -86,13 +147,14 @@ def load_snapshot_version(container, digest: str) -> dict:
 
 def load_snapshot(connection: str | None = None) -> dict:
     container = snapshot_container(connection)
-    return load_snapshot_version(container, current_snapshot_digest(container))
+    return load_snapshot_version(container, reader_manifest(connection)["sha256"])
 
 
 def activate_snapshot(container, digest: str) -> None:
-    decode_snapshot(read_blob(container, snapshot_name(digest), MAX_SNAPSHOT_BYTES), digest)
-    manifest = json.dumps({"version": 1, "sha256": digest}).encode()
-    container.upload_blob(MANIFEST, manifest, overwrite=True)
+    manifest, etag = observe_manifest(container, missing_ok=True)
+    require_legacy(manifest)
+    load_snapshot_version(container, digest)
+    update_manifest(container, {"version": 1, "sha256": digest}, etag)
 
 
 def publish_snapshot(connection: str | None, snapshot: dict, *, credential=None) -> str:

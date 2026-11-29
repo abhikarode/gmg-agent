@@ -8,8 +8,9 @@ from pathlib import Path
 
 from azure.identity import AzureCliCredential
 
-from ai_agent import job_description, job_location, job_text
-from directory_snapshot import activate_snapshot, publish_snapshot, snapshot_container
+from directory_snapshot import (
+    activate_snapshot, observe_manifest, publish_snapshot, require_legacy, snapshot_container,
+)
 from membership import ROSTER, build_roster, decode_roster
 from member_enrichment import (
     linkedin_path, load_directory_additions, load_enrichment, official_evidence_url, public_work_text,
@@ -56,6 +57,8 @@ def member_record(member: dict) -> dict:
 
 
 def job_record(job: dict) -> dict:
+    from ai_agent import job_description, job_location, job_text
+
     description = job_description(job.get("description"))
     description = re.sub(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", "", description)
     description = re.sub(r"(?<!\w)\+?\d(?:[ .()\-]*\d){7,}(?!\w)", "", description)
@@ -86,9 +89,19 @@ def main() -> None:
     access.add_argument("--members", type=Path, required=True)
     access.add_argument("--aliases", type=Path, help="Private JSON object mapping confirmed emails to active member IDs")
     commands.add_parser("activate").add_argument("sha256")
+    rollback = commands.add_parser("activate-pair")
+    rollback.add_argument("generation")
+    rollback.add_argument("--expected-current", required=True)
+    rollback.add_argument("--revocations-reviewed", action="store_true", required=True)
     args = parser.parse_args()
     connection = os.getenv("GMG_BLOB_CONNECTION_STRING")
     credential = AzureCliCredential() if os.getenv("GMG_BLOB_ACCOUNT_URL") else None
+    if args.operation == "activate-pair":
+        from paired_directory import rollback_pair
+        rollback_pair(snapshot_container(connection, credential=credential), args.generation,
+                      args.expected_current, os.environ["GMG_INTERNAL_TOKEN"])
+        print(f"Activated paired generation {args.generation}")
+        return
     if args.operation == "activate":
         activate_snapshot(snapshot_container(connection, credential=credential), args.sha256)
         print(f"Activated snapshot {args.sha256}")
@@ -99,7 +112,10 @@ def main() -> None:
         secret = os.environ["GMG_INTERNAL_TOKEN"]
         contents = json.dumps(build_roster(users, secret, aliases)).encode()
         entries = decode_roster(contents, secret)
-        snapshot_container(connection, credential=credential).upload_blob(ROSTER, contents, overwrite=True)
+        container = snapshot_container(connection, credential=credential)
+        manifest, _ = observe_manifest(container, missing_ok=True)
+        require_legacy(manifest)
+        container.upload_blob(ROSTER, contents, overwrite=True)
         print(f"Published {len(entries)} eligible email mappings for {len(set(entries.values()))} active members.")
         if connection and os.getenv("GMG_EXPERTISE_TABLE_CONNECTION_STRING"):
             from azure.core.exceptions import ResourceExistsError

@@ -6,7 +6,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 class AlmaShinesExtractor:
-    def __init__(self, api_key: str, api_secret: str):
+    def __init__(self, api_key: str, api_secret: str, *, quiet: bool = False):
+        self.quiet = quiet
         self.api_key = api_key
         self.api_secret = api_secret
         self.base_url = "https://www.almashines.com/data/api"
@@ -14,7 +15,7 @@ class AlmaShinesExtractor:
         self.session = requests.Session()
         self.session.mount("https://", HTTPAdapter(max_retries=Retry(
             total=3, status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods={"POST"}, backoff_factor=0.5,
+            allowed_methods={"POST"}, backoff_factor=0.5, respect_retry_after_header=False,
         )))
     
     def _make_request(self, endpoint: str, params: Dict) -> Dict:
@@ -33,6 +34,8 @@ class AlmaShinesExtractor:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as error:
+            if self.quiet:
+                raise
             print(f"Error calling {endpoint}: {type(error).__name__}")
             return {"success": 0, "error": type(error).__name__}
     
@@ -55,7 +58,8 @@ class AlmaShinesExtractor:
                     raise ValueError(f"Missing or duplicate profile ID on AlmaShines member page {stream}.")
                 seen_ids.add(member_id.strip())
             all_users.extend(users)
-            print(f"AlmaShines member page {stream}: {len(users)} rows")
+            if not self.quiet:
+                print(f"AlmaShines member page {stream}: {len(users)} rows")
             if len(users) < limit:
                 break
             time.sleep(0.5)

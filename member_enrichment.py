@@ -104,12 +104,16 @@ def load_directory_additions(users: list[dict], path: Path) -> None:
         logger.warning("Invalid local directory additions schema.")
         return
 
+    apply_directory_additions(users, content["members"])
+
+
+def apply_directory_additions(users: list[dict], entries: list[dict]) -> None:
     known_links: dict[str, list[dict]] = defaultdict(list)
     for member in users:
         if link := linkedin_path(member.get("profile_url_linkedin")):
             known_links[link].append(member)
     loaded_links = set()
-    for entry in content["members"]:
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         name = _directory_text(entry.get("name"))
@@ -150,12 +154,16 @@ def load_enrichment(users: list[dict], path: Path) -> None:
         logger.warning("Invalid Bay Area enrichment schema. Using the base member directory.")
         return
 
+    apply_enrichment(users, content["members"])
+
+
+def apply_enrichment(users: list[dict], entries: dict[str, dict]) -> None:
     ids = Counter(str(member.get("unique_profile_id") or "") for member in users)
     for member in users:
         member_id = str(member.get("unique_profile_id") or "")
         if not member_id or ids[member_id] != 1:
             continue
-        fields = content["members"].get(member_id)
+        fields = entries.get(member_id)
         if not isinstance(fields, dict):
             continue
         sources = {}

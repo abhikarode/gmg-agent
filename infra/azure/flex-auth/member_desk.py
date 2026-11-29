@@ -2,13 +2,13 @@
 
 import base64
 import json
+import os
 from functools import lru_cache
 from hmac import digest
-from time import monotonic
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from directory_snapshot import current_snapshot_digest, load_snapshot_version, snapshot_container
+from directory_snapshot import reader_manifest, load_snapshot_version, snapshot_container
 from member_enrichment import linkedin_path, normalize, public_work_text
 
 PREVIOUS_DESK_COOKIE = "__Host-gmg-flex-desk"
@@ -52,17 +52,16 @@ def _profile(member: dict) -> dict | None:
 
 
 @lru_cache(maxsize=1)
-def _manifest(_minute: int) -> str:
-    return current_snapshot_digest(snapshot_container())
-
-
-@lru_cache(maxsize=1)
 def published_snapshot(version: str) -> dict:
-    return load_snapshot_version(snapshot_container(), version)
+    return load_snapshot_version(snapshot_container(os.getenv("GMG_BLOB_CONNECTION_STRING")), version)
+
+
+def _manifest() -> str:
+    return reader_manifest(os.getenv("GMG_BLOB_CONNECTION_STRING"))["sha256"]
 
 
 def published_version() -> str:
-    return _manifest(int(monotonic() // 60))
+    return _manifest()
 
 
 @lru_cache(maxsize=1)
