@@ -50,10 +50,11 @@ def configured_pilot() -> Pilot | None:
     version = os.getenv("GMG_WHATSAPP_GRAPH_VERSION", "v27.0")
     limit = int(os.getenv("GMG_WHATSAPP_MONTHLY_LIMIT", "100"))
     url = urlsplit(desk)
-    if (not all((app_secret, verify_token, access_token)) or not re.fullmatch(r"[0-9]{5,30}", phone)
+    if (not app_secret or not 1 <= len(verify_token) <= 256 or not access_token
+            or not re.fullmatch(r"[0-9]{5,30}", phone)
             or not 1 <= len(testers) <= 5 or not all(PHONE.fullmatch(number) for number in testers)
             or url.scheme != "https" or not url.hostname or url.username or url.password
-            or url.path != "/login" or url.query or url.fragment or any(char.isspace() for char in desk)
+            or url.path not in ("/", "/login") or url.query or url.fragment or any(char.isspace() for char in desk)
             or not re.fullmatch(r"v[0-9]{2}\.0", version) or not 1 <= limit <= MAX_REPLY_ATTEMPTS):
         raise ValueError("Invalid WhatsApp pilot configuration")
     return Pilot(app_secret, verify_token, access_token, phone, testers, desk, version, limit)

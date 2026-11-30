@@ -20,7 +20,7 @@ from authlib.integrations.requests_client import OAuth2Session
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceModifiedError, ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
-from flask import Flask, g, jsonify, make_response, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, g, jsonify, make_response, redirect, render_template, request, session, url_for
 from joserfc.errors import JoseError
 from requests.exceptions import RequestException
 
@@ -28,6 +28,7 @@ from azure_storage import runtime_identity, storage_endpoint
 from directory_snapshot import pin_generation
 from member_desk import DESK_COOKIE, DESK_SESSION_AGE, PREVIOUS_DESK_COOKIE, desk_cipher, desk_identity, exact_members
 from membership import expertise_key, lookup_member_key, normalize_email, roster_lookup_key
+from whatsapp_pilot import MAX_WEBHOOK_BYTES, Pilot, configured_pilot, handle_inbound, valid_signature
 
 web = Flask(__name__)
 
@@ -141,6 +142,48 @@ def sign_in_error(status, use_desk, *, expired=False):
 @web.get("/api/ready")
 def ready():
     return "Ready"
+
+
+def require_whatsapp_pilot() -> Pilot:
+    try:
+        pilot = configured_pilot()
+    except ValueError:
+        abort(503)
+    if pilot is None:
+        abort(404)
+    return pilot
+
+
+@web.get("/api/whatsapp")
+def verify_whatsapp():
+    pilot = require_whatsapp_pilot()
+    mode = request.args.get("hub.mode", "")
+    token = request.args.get("hub.verify_token", "")
+    challenge = request.args.get("hub.challenge", "")
+    if (mode != "subscribe" or len(token) > 256
+            or not compare_digest(token.encode(), pilot.verify_token.encode())
+            or not re.fullmatch(r"[0-9]{1,128}", challenge)):
+        return Response(status=403)
+    return Response(challenge, mimetype="text/plain")
+
+
+@web.post("/api/whatsapp")
+def whatsapp_webhook():
+    pilot = require_whatsapp_pilot()
+    request.max_content_length = MAX_WEBHOOK_BYTES
+    raw_body = request.get_data(cache=False)
+    if not valid_signature(pilot, raw_body, request.headers.get("X-Hub-Signature-256", "")):
+        return Response(status=401)
+    try:
+        payload = json.loads(raw_body)
+    except (ValueError, RecursionError):
+        return Response(status=400)
+    try:
+        handle_inbound(payload, pilot)
+    except (AzureError, KeyError, OSError, TypeError, ValueError) as error:
+        web.logger.warning("WhatsApp reply ledger unavailable: %s", type(error).__name__)
+        return Response(status=503)
+    return Response(status=200)
 
 
 @web.get("/api/handoff-v1.js")

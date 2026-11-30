@@ -1,20 +1,30 @@
 # GMG WhatsApp pilot
 
-The pilot uses the existing Azure Container Apps revision and its existing Azure Storage account. It applies a separate WhatsApp quota in the `gmginference` table with the current managed identity. It uses reviewed replies and links to the current deployment’s `/login` page. Its messaging path never invokes hosted inference or the member directory.
+The Community Desk's Azure Functions Flex package handles Meta's callback directly at `/api/whatsapp`. It uses the existing managed identity and Azure Table account, with a separate WhatsApp ledger in the `gmginference` table. It sends prepared English and Marathi replies and links to the public Community Desk landing page. WhatsApp replies use neither hosted inference nor the member directory.
 
-## Activation
+## Verify with synthetic data
 
-1. In GMG’s existing Meta business portfolio, create or select a Meta developer app with the WhatsApp use case. Start in development with Meta’s test WhatsApp number, a scoped test access token and a small group of consenting test recipients. Keep the test number separate from the existing Hackathon group.
-2. Keep the unchanged Azure parameters for the current app and run a what-if using the current images and existing resource group. Build and push the verified web and API images and deploy the new digests together. Supply `whatsappEnabled=true`, `whatsappPhoneNumberId`, `whatsappAppSecret`, `whatsappAccessToken`, `whatsappTesters` (comma-separated international numbers), and a randomly generated `whatsappVerifyToken` through a private parameters file. The default `whatsappMonthlyLimit` is 100. Keep the parameter file outside the repository and enter identical values per environment.
-3. Set the callback to `https://<existing-Azure-app-host>/api/whatsapp` in the app’s WhatsApp settings. Enter the verification token in Meta. Subscribe the app to the test WhatsApp Business Account and its `messages` events. Leave the app and test sender in Meta’s test setup during the pilot.
-4. Send an inbound text from an enrolled tester to the Meta test number. Try “How do I sign in?”, “Find a mentor”, “How do I update my skills?” and “लॉगिन”. Check that each sends one useful reply and the Azure link, and that sign-in rules still apply on the desk. Review the service-message count. To pause, set `whatsappEnabled=false` and remove the webhook subscription in Meta when you are finished testing.
+From the repository root, set `GMG_TEST_TABLE_CONNECTION_STRING` to a local Azurite Table connection string and run:
 
-The ledger counts send attempts, including timeouts and rejections. It keeps hashed message IDs for the current and previous quota periods. Webhooks over 15 minutes old are skipped. A storage outage stops sends until the webhook can be acknowledged safely. If message delivery is unconfirmed after a Graph API call, the tester can send a fresh message.
+```sh
+python3 -m unittest discover -s infra/azure/flex-auth -p test_whatsapp.py -v
+```
+
+The tests invoke the Azure Functions WSGI adapter. The Azurite-backed case creates and removes a uniquely named table. It checks that approved English and Marathi requests produce outbound payloads and rejects duplicates, requests over quota, group events, expired messages, events for a different phone number, and unenrolled senders. The test intercepts the Graph API request. With the pilot disabled, both GET and POST return 404.
+
+## Activation after Meta access
+
+1. In GMG's existing Meta business portfolio, select or create the WhatsApp developer app. Start with Meta's test number, a test access token, and up to five consenting recipients.
+2. Provide the Function App with `GMG_WHATSAPP_APP_SECRET`, `GMG_WHATSAPP_ACCESS_TOKEN`, and a random `GMG_WHATSAPP_VERIFY_TOKEN` via private app configuration. Set `GMG_WHATSAPP_PHONE_NUMBER_ID` and `GMG_WHATSAPP_TESTERS` (comma-separated international numbers). Set `GMG_WHATSAPP_DESK_URL` to the public landing page and `GMG_WHATSAPP_GRAPH_VERSION` to a supported Graph API version. The default `GMG_WHATSAPP_MONTHLY_LIMIT` is 100 reply attempts.
+3. For the pilot environment, set `GMG_WHATSAPP_ENABLED=1`. Set the Meta callback to `https://<function-host>/api/whatsapp`, supply the matching verification token, and subscribe the test sender's business account to `messages`.
+4. Send an inbound text from an enrolled tester. Check sign-in help, the mentor-search link, expertise guidance, and a Marathi reply. Confirm the message arrives in WhatsApp and the Community Desk still requires LinkedIn membership. To pause, set `GMG_WHATSAPP_ENABLED=0` and remove the test webhook subscription.
+
+The ledger counts attempts, including timeouts and rejections. It stores hashed message IDs for the current and previous quota periods. The handler skips events more than 15 minutes old and returns 503 if it cannot reserve an attempt in storage. A retry of an already-reserved message leaves the attempt count unchanged.
 
 ## Costs
 
-Meta bills its messaging platform separately from Azure. Check the current test-number rules and pricing before using a production sender. The pilot’s own limit applies to GMG pilot replies. If the same number runs another integration, Meta’s free allowance may include that traffic too. Azure pays for existing app activity and small Table transactions; the pilot adds no always-on resources, messaging provider subscription, or LLM calls.
+Meta bills WhatsApp separately from Azure. Start with inbound replies within Meta's service window. Azure Flex runs on demand, and this path adds Table operations and consumes the existing function's execution allowance.
 
 - [Meta WhatsApp setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started)
-- [Meta pricing FAQ](https://whatsappbusiness.com/resources/faq/)
-- [Azure Container Apps pricing](https://azure.microsoft.com/en-us/pricing/details/container-apps/)
+- [Meta pricing](https://business.whatsapp.com/products/platform-pricing)
+- [Azure Functions pricing](https://azure.microsoft.com/en-us/pricing/details/functions/)

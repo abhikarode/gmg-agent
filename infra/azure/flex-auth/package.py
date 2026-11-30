@@ -29,6 +29,7 @@ SHARED_FILES = (
     "member_enrichment.py",
     "membership.py",
     "people_match.py",
+    "whatsapp_pilot.py",
 )
 
 

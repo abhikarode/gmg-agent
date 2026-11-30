@@ -15,7 +15,7 @@
     },
     {
       "id": "flex-auth-unit",
-      "command": ["python3", "-m", "unittest", "discover", "-s", "infra/azure/flex-auth", "-p", "test_desk.py"],
+      "command": ["python3", "-m", "unittest", "discover", "-s", "infra/azure/flex-auth", "-p", "test_*.py"],
       "required": true,
       "timeout_seconds": 60
     },
