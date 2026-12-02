@@ -165,16 +165,17 @@ def reserve_reply(table: TableClient, message_id: str, month: str, limit: int) -
     raise ValueError("Could not reserve a WhatsApp reply")
 
 
-def handle_inbound(payload: object, pilot: Pilot) -> None:
+def handle_inbound(payload: object, pilot: Pilot, responder=None) -> None:
     now = datetime.now(timezone.utc)
     endpoint = f"https://graph.facebook.com/{pilot.graph_version}/{pilot.phone_number_id}/messages"
     for sender, message_id, body in inbound_texts(payload, pilot, now):
         if not reserve_reply(reply_table(), message_id, now.strftime("%Y-%m"), pilot.monthly_limit):
             continue
+        text = responder(sender, body) if responder else answer_for(body, pilot.desk_url)
         try:
             result = requests.post(endpoint, headers={"Authorization": f"Bearer {pilot.access_token}"}, json={
                 "messaging_product": "whatsapp", "recipient_type": "individual", "to": sender, "type": "text",
-                "text": {"preview_url": False, "body": answer_for(body, pilot.desk_url)},
+                "text": {"preview_url": False, "body": text},
             }, timeout=(2, 4), allow_redirects=False)
             if not 200 <= result.status_code < 300:
                 logger.warning("WhatsApp pilot send returned HTTP %d", result.status_code)

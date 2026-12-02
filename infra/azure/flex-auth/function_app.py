@@ -179,7 +179,15 @@ def whatsapp_webhook():
     except (ValueError, RecursionError):
         return Response(status=400)
     try:
-        handle_inbound(payload, pilot)
+        if os.getenv("GMG_WHATSAPP_LINKED_ANSWERS_ENABLED") == "1":
+            from whatsapp_desk import link_store, reply
+
+            link_store()
+            handle_inbound(payload, pilot, lambda sender, body: reply(
+                sender, body, pilot.desk_url, origin, whatsapp_member,
+            ))
+        else:
+            handle_inbound(payload, pilot)
     except (AzureError, KeyError, OSError, TypeError, ValueError) as error:
         web.logger.warning("WhatsApp reply ledger unavailable: %s", type(error).__name__)
         return Response(status=503)
@@ -198,19 +206,27 @@ def handoff_script():
 
 @web.get("/api/start")
 def start():
-    use_desk = not classic_enabled or request.args.get("desk") == "flex"
+    ticket = request.args.get("whatsapp")
+    use_desk = ticket is not None or not classic_enabled or request.args.get("desk") == "flex"
     session.clear()
     session.permanent = True
     session["starting"] = True
     session["desk"] = use_desk
     try:
+        if ticket is not None:
+            from whatsapp_desk import link_store, linked_answers_enabled
+
+            if not linked_answers_enabled() or not link_store().valid_ticket(ticket):
+                session.clear()
+                return Response("This WhatsApp link has expired. Start again in the GMG WhatsApp chat.", status=410)
+            session["whatsapp"] = ticket
         linkedin = oauth.linkedin
         callback_uri = f"{origin}/api/callback/linkedin"
         with OAuth2Session(linkedin.client_id, scope=scope, redirect_uri=callback_uri) as client:
             authorization, state = client.create_authorization_url(linkedin.authorize_url)
         linkedin.save_authorize_data(redirect_uri=callback_uri, state=state)
         return redirect(authorization)
-    except (OAuthError, RequestException, KeyError, ValueError):
+    except (AzureError, OAuthError, RequestException, KeyError, OSError, ValueError):
         session.clear()
         return sign_in_error(503, use_desk)
 
@@ -247,6 +263,8 @@ def callback():
             "sub": sub, "name": name[:200] if isinstance(name, str) else None,
             "rosterKey": roster_lookup_key(email, roster_secret),
         }
+        if ticket := session.get("whatsapp"):
+            return complete_whatsapp_link(ticket, identity)
         if use_desk:
             if not member_key(identity):
                 response = desk_page(status=403, denied=True, linkedin_denial=True, login_email=email)
@@ -274,6 +292,24 @@ def callback():
             # The same browser needs its OAuth cookie to redeem the one-time
             # ticket. LinkedIn has already consumed the authorization code.
             session.modified = False
+
+
+def complete_whatsapp_link(ticket: str, identity: dict):
+    from whatsapp_desk import link_store, linked_answers_enabled
+
+    if not linked_answers_enabled():
+        return Response(status=404)
+    if not member_key(identity):
+        return Response("Linking requires an active GMG membership and a verified LinkedIn email.", status=403)
+    code = link_store().authorize(ticket, identity["rosterKey"])
+    if code is None:
+        return Response("This WhatsApp link has expired. Start again in the GMG WhatsApp chat.", status=410)
+    return Response(f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link GMG WhatsApp</title><main><h1>Finish linking in WhatsApp</h1>
+<p>Send this line in the same GMG WhatsApp chat within ten minutes.</p>
+<p><strong>link {code}</strong></p><p>You can close this page after sending the code.</p></main></html>""",
+                    mimetype="text/html")
 
 
 def handoff_page(identity):
@@ -328,6 +364,10 @@ def desk_complete():
 def member_key(identity):
     key = identity.get("rosterKey") if identity else None
     return lookup_member_key(key, roster_secret) if isinstance(key, str) and roster_key.fullmatch(key) else None
+
+
+def whatsapp_member(key: str):
+    return member_key({"rosterKey": key})
 
 
 def desk_page(status=200, **content):

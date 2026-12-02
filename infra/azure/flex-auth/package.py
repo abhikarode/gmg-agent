@@ -15,6 +15,8 @@ FLEX_FILES = (
     "desk-tools.js",
     "desk_tools.py",
     "member_desk.py",
+    "whatsapp_desk.py",
+    "whatsapp_link.py",
     "templates/desk.html",
     "templates/tools.html",
 )
