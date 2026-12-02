@@ -159,6 +159,15 @@ class SyncTest(unittest.TestCase):
     def bootstrap(self, count=1):
         return publish_pair(self.box, observe(self.box), *artifacts("Previous profile"), count, SECRET)[1]
 
+    def test_scheduled_sync_rejects_blank_leaving_status_for_all_authenticated_members(self):
+        self.bootstrap()
+        before = observe(self.box), self.box.write_attempts
+        result, _ = self.run_worker([page({**user(), "year-of-leaving": ""})])
+        self.assertEqual(result["source_count"], 1)
+        self.assertEqual(result["roster_count"], 0)
+        self.assertEqual((result["outcome"], result["error_category"]), ("validation_failure", "validation"))
+        self.assertEqual((observe(self.box), self.box.write_attempts), before)
+
     # AC-001.1
     def test_disabled_timer_never_constructs_source_or_storage(self):
         self.bootstrap()

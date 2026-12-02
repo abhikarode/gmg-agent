@@ -178,6 +178,9 @@ def run(*, source_factory=live_source, container_factory=snapshot_container,
         if dry_run:
             result["outcome"] = "dry_run"
         else:
+            authenticated = [user for user in users if user.get("aunthentication_status") == "authenticated"]
+            if authenticated and all(not str(user["year-of-leaving"]).strip() for user in authenticated):
+                raise ValueError("AlmaShines omitted leaving status for every authenticated member.")
             outcome, manifest = publish_pair(container, observed, directory, roster, len(users), secret)
             result.update(outcome=outcome, generation=generation_id(manifest))
     except (ResourceExistsError, ResourceModifiedError):
