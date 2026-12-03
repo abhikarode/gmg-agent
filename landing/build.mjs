@@ -1,9 +1,11 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { calendarUrl, escapeHtml, renderEvents, upcomingEvents } from "./public-events.mjs";
 
 const feedUrl = "https://www.garjemarathi.com/feed?cat=34556";
 const marker = "<!-- GMG_NEWS_ITEMS -->";
+const eventMarker = "<!-- GMG_UPCOMING_EVENTS -->";
 const dateFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
@@ -11,25 +13,45 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
 });
 
-function escapeHtml(value) {
-  const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-  return value.replace(/[&<>"']/g, (character) => entities[character]);
+async function readNews(page) {
+  await page.goto(feedUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+  const titles = page.locator("#campus_feed_cards .ellipsis-2-lines.hover-primary");
+  await titles.first().waitFor({ timeout: 25_000 });
+  if (page.url() !== feedUrl) throw new Error("GMG NewsCorner redirected away from the public news category.");
+
+  return page.locator("#campus_feed_cards > div").evaluateAll((cards) => cards.map((card) => ({
+    title: card.querySelector(".ellipsis-2-lines.hover-primary")?.textContent?.trim(),
+    date: card.querySelector(".icon-event_note + span")?.textContent?.trim(),
+  })));
 }
 
-async function readNews() {
+async function readCalendar(page) {
+  const waitForEvents = () => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.origin === new URL(calendarUrl).origin && url.pathname === "/api/events/getEvents";
+  }, { timeout: 25_000 });
+
+  const [initial] = await Promise.all([
+    waitForEvents(),
+    page.goto(calendarUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }),
+  ]);
+  if (!initial.ok() || page.url() !== calendarUrl) throw new Error("The public GMG calendar did not load.");
+
+  const [filtered] = await Promise.all([
+    waitForEvents(),
+    page.getByText("Upcoming events", { exact: true }).click({ timeout: 15_000 }),
+  ]);
+  if (!filtered.ok()) throw new Error("The GMG calendar could not return upcoming events.");
+  return upcomingEvents((await filtered.json())?.data);
+}
+
+async function readSources() {
   const browser = await chromium.launch();
   try {
     // A fresh browser context reads the same public feed as a signed-out visitor.
-    const page = await browser.newPage({ locale: "en-US", acceptDownloads: false });
-    await page.goto(feedUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
-    const titles = page.locator("#campus_feed_cards .ellipsis-2-lines.hover-primary");
-    await titles.first().waitFor({ timeout: 25_000 });
-    if (page.url() !== feedUrl) throw new Error("GMG NewsCorner redirected away from the public news category.");
-
-    return await page.locator("#campus_feed_cards > div").evaluateAll((cards) => cards.map((card) => ({
-      title: card.querySelector(".ellipsis-2-lines.hover-primary")?.textContent?.trim(),
-      date: card.querySelector(".icon-event_note + span")?.textContent?.trim(),
-    })));
+    const options = { locale: "en-US", acceptDownloads: false };
+    const [newsPage, calendarPage] = await Promise.all([browser.newPage(options), browser.newPage(options)]);
+    return await Promise.all([readNews(newsPage), readCalendar(calendarPage)]);
   } finally {
     await browser.close();
   }
@@ -38,7 +60,8 @@ async function readNews() {
 const destination = process.argv[2];
 if (!destination) throw new Error("Provide a directory for the static site.");
 
-const headlines = (await readNews()).flatMap(({ title, date }) => {
+const [news, events] = await readSources();
+const headlines = news.flatMap(({ title, date }) => {
   if (!title || !date || !/^[A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(date)) return [];
   const published = new Date(Date.parse(`${date} UTC`));
   if (!Number.isFinite(published.valueOf()) || published.valueOf() > Date.now()) return [];
@@ -55,6 +78,7 @@ const rows = headlines.map(({ title, published }) => {
 });
 const template = await readFile(new URL("./index.html", import.meta.url), "utf8");
 if (!template.includes(marker)) throw new Error("The landing page has no NewsCorner insertion point.");
+if (!template.includes(eventMarker)) throw new Error("The landing page has no event insertion point.");
 
 await mkdir(destination, { recursive: true });
 for (const file of ["landing.css", "staticwebapp.config.json"]) {
@@ -63,5 +87,7 @@ for (const file of ["landing.css", "staticwebapp.config.json"]) {
 await copyFile(new URL("./landing.js", import.meta.url), join(destination, "landing-flex-desk.js"));
 await copyFile(new URL("../public/garje-marathi-logo.png", import.meta.url), join(destination, "garje-marathi-logo.png"));
 await copyFile(new URL("../app/icon.jpg", import.meta.url), join(destination, "gmg-favicon.jpg"));
-await writeFile(join(destination, "index.html"), template.replace(marker, () => `<ul class="news-list">${rows.join("")}</ul>`));
-console.log(`Built landing page with ${headlines.length} GMG NewsCorner headlines.`);
+const page = template.replace(marker, () => `<ul class="news-list">${rows.join("")}</ul>`)
+  .replace(eventMarker, () => renderEvents(events));
+await writeFile(join(destination, "index.html"), page);
+console.log(`Built landing page with ${headlines.length} headlines and ${events.length} upcoming GMG calendar events.`);

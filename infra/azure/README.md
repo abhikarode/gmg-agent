@@ -43,7 +43,7 @@ npm exec --prefix landing -- playwright install --with-deps --only-shell chromiu
 node landing/build.mjs "$gmg_landing"
 ```
 
-`.github/workflows/refresh-public-landing.yml` refreshes the snapshot daily once the workflow is on the default branch and the `GMG_PUBLIC_LANDING_DEPLOYMENT_TOKEN` Actions secret is configured. The deployment token belongs to the separate `gmg-community-landing` static app.
+`.github/workflows/refresh-community-home.yml` refreshes the snapshot each Monday at 12:27 UTC. It reads NewsCorner and the public upcoming-events view as a signed-out visitor. The snapshot links to official event pages and shows dates as published in the calendar. The browser hides expired items between refreshes. An empty calendar leaves the calendar link available. If either source fails validation, the workflow keeps the last published snapshot. The `GMG_PUBLIC_LANDING_DEPLOYMENT_TOKEN` Actions secret belongs to the separate `gmg-community-landing` static app.
 
 ## Inference allowance
 
