@@ -4,7 +4,7 @@ import re
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from time import time
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -57,6 +57,37 @@ class WhatsAppAnswerTest(unittest.TestCase):
         with patch.object(desk, "exact_members", return_value=[]), patch.object(desk, "find_people") as semantic:
             self.assertIn("couldn’t find", desk.member_answer(question(MEMBER)))
             semantic.assert_not_called()
+
+    def test_greeting_and_accented_name_use_the_linked_directory_without_ai(self):
+        body = "Hey who is Nisha Pilót"
+        card = {"name": "Nisha Pilot", "role": "Fixture engineer", "linkedin": "https://linkedin.com/in/nishapilot"}
+        with patch.object(desk, "hosted_inference", side_effect=desk.HostedModelUnavailable) as model, \
+                patch.object(desk, "link_store") as link_store, \
+                patch.object(desk, "exact_members", side_effect=[[], [card]]) as exact:
+            store = link_store.return_value
+            store.linked_key.return_value = None
+            store.issue.return_value = "fixture-ticket"
+            self.assertIn("link your verified LinkedIn account", desk.reply(SENDER, body, DESK, ORIGIN, None))
+            exact.assert_not_called()
+
+            store.linked_key.return_value = KEY
+            self.assertIn("doesn’t have active GMG membership",
+                          desk.reply(SENDER, body, DESK, ORIGIN, lambda key: False))
+            exact.assert_not_called()
+
+            answer = desk.reply(SENDER, body, DESK, ORIGIN, lambda key: key == KEY)
+            self.assertIn("Nisha Pilot", answer)
+            self.assertIn("https://www.linkedin.com/in/nishapilot/", answer)
+            self.assertEqual(exact.call_args_list, [call("Nisha Pilót"), call("Nisha Pilot")])
+            model.assert_not_called()
+
+    def test_organization_and_leadership_questions_still_use_the_classifier(self):
+        with patch.object(desk, "hosted_inference") as model:
+            model.return_value.complete.return_value = question(PUBLIC).model_dump_json()
+            for text in ("Who is Garje Marathi Global?", "Who is The Founder?"):
+                with self.subTest(text=text):
+                    self.assertEqual(desk.classify(text).kind, "public")
+            self.assertEqual(model.return_value.complete.call_count, 2)
 
     def test_bay_area_ai_question_requires_linked_membership_before_search(self):
         body = "Who in GMG can help with artificial intelligence in the Bay Area?"

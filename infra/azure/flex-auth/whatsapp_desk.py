@@ -2,6 +2,7 @@
 
 import os
 import re
+import unicodedata
 from functools import lru_cache
 from typing import Literal
 
@@ -20,6 +21,9 @@ ABOUT = "https://www.garjemarathi.com/about"
 INITIATIVES = "https://www.garjemarathi.com/feed?cat=34556"
 WOMEN_ENTREPRENEURS = "https://ewc.garjemarathi.com/"
 CONNECT = re.compile(r"link ([0-9]{8})", re.I)
+NAME_QUESTION = re.compile(r"(?:(?:hey|hi|hello)[, ]+)?(?:who is|who['’]s) (?P<name>.+)", re.I)
+NAME_WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+PUBLIC_NAMES = {"garje marathi", "garje marathi global", "each woman champion", "innovation academy"}
 EXPERTISE_REQUEST = re.compile(
     r"(?:who (?:(?:in|at) (?:gmg|garje marathi global) )?can help (?:me )?(?:with|for)"
     r"|find (?:me )?(?:(?:a|some) )?gmg members? with expertise in) (?P<need>.+)",
@@ -68,7 +72,14 @@ def link_store() -> LinkStore:
 
 def classify(body: str) -> Question:
     question = body.encode()[:800].decode(errors="ignore")
-    cleaned = " ".join(question.split()).rstrip(" ?!.")
+    cleaned = " ".join(question.split()).strip('"“”').rstrip(" ?!.")
+    if lookup := NAME_QUESTION.fullmatch(unicodedata.normalize("NFC", cleaned)):
+        name = lookup["name"]
+        words = name.split()
+        if (len(name) <= 120 and 2 <= len(words) <= 4 and normalize(name) not in PUBLIC_NAMES
+                and normalize(words[0]) not in {"the", "a", "an", "in", "near"}
+                and all(word[0].isupper() and not word.isupper() and NAME_WORD.fullmatch(word) for word in words)):
+            return Question(kind="member", name=name, need="", location="", answer="", source="about")
     expertise = EXPERTISE_REQUEST.fullmatch(cleaned)
     need = expertise["need"] if expertise else cleaned
     if AI_TOPIC_QUERY.fullmatch(normalize(need)) or (expertise and not DESK_HELP.search(need)):
@@ -97,7 +108,16 @@ def profile_text(name, summary, linkedin, expertise=()):
 
 def member_answer(query: Question) -> str:
     if query.name.strip():
-        matches = exact_members(query.name.strip())
+        name = query.name.strip()
+        matches = exact_members(name)
+        # Preserve the spelling and other scripts on the first lookup. A Latin name
+        # with an accent can also match a directory record saved without it.
+        if not matches:
+            plain_name = "".join(
+                char for char in unicodedata.normalize("NFD", name) if not unicodedata.combining(char)
+            )
+            if plain_name != name and plain_name.isascii():
+                matches = exact_members(plain_name)
         cards = [profile_text(match["name"], match.get("summary") or " at ".join(
             value for field in ("role", "company") if (value := match.get(field))
         ), match.get("linkedin")) for match in matches[:3]]
