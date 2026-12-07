@@ -54,3 +54,11 @@ Every hosted request bounds the UTF-8 wire body and requests at most 500 complet
 Use `seed_local_directory.py activate <sha256>` with the publisher identity to restore a verified snapshot. Restart the serving revision so its in-memory directory reloads. Keep the last approved image digests available to restore the app separately.
 
 The pilot uses locally redundant storage and authenticated public service endpoints for Storage and Foundry. This supports the Mac publisher and the Consumption app without private networking charges. Checkov flags these design choices and cannot resolve the generated storage name offline. Validate the resulting access rules and accept the pilot’s network and resiliency posture before rollout.
+
+## GMG production heartbeat
+
+[GMG production heartbeat](https://github.com/abhikarode/gmg-agent/actions/workflows/gmg-heartbeat.yml) runs at 13:29 UTC after the 13:00 UTC member sync. It also runs on a successful production GitHub deployment or weekly landing publish. Every 30 minutes it looks for new active Desk, sync-worker and landing revisions, including releases published directly to Azure. Use `gh workflow run gmg-heartbeat.yml --repo abhikarode/gmg-agent` immediately after a direct release to run the checks before the next poll.
+
+The workflow checks the landing page, Desk readiness, LinkedIn authorization redirect, unauthenticated Opportunities access, member snapshot recency and jobs freshness. A stale or unverified jobs feed fails the run. GitHub Actions can notify the workflow owner on failure. The workflow checks the sign-in entry and access guard, so the OAuth callback and signed-in browsing still need the release smoke test. It does not call the AI model.
+
+The monitor reads the directory container and production revision metadata using the `gmg-heartbeat-reader` Azure identity and branch-scoped GitHub OIDC. It stores only deployment markers in the Actions cache. Jobs count as fresh with a successful source fetch recorded as `jobs_refreshed_at` in the directory snapshot within 48 hours. For legacy snapshots, the checker reports if the current jobs match an older snapshot or if freshness cannot be verified. A jobs importer should stamp the field in UTC only following a successful jobs fetch, including when the listings are unchanged.

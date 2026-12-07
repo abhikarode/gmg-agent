@@ -1,0 +1,62 @@
+name: GMG production heartbeat
+
+'on':
+  schedule:
+    # Morning member sync runs at 13:00 UTC.
+    - cron: '29 13 * * *'
+    # Direct Azure releases do not always emit a GitHub deployment event.
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+  deployment_status:
+  workflow_run:
+    workflows: [Refresh GMG community home weekly]
+    types: [completed]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gmg-heartbeat-production
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    if: >-
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)) &&
+      (github.event_name != 'deployment_status' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.environment == 'production' &&
+       github.event.deployment.ref == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Restore previously checked release IDs
+        id: prior
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .gmg-heartbeat-state.json
+          key: gmg-heartbeat-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gmg-heartbeat-v1-
+      - name: Sign in to Azure with read-only OIDC
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.GMG_HEARTBEAT_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.GMG_HEARTBEAT_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.GMG_HEARTBEAT_AZURE_SUBSCRIPTION_ID }}
+      - name: Check production
+        env:
+          HEARTBEAT_MODE: ${{ (github.event.schedule == '29 13 * * *' && 'daily') || (github.event.schedule == '17,47 * * * *' && 'poll') || 'deployment' }}
+        run: python3 infra/azure/heartbeat.py --mode "$HEARTBEAT_MODE" --state .gmg-heartbeat-state.json
+      - name: Remember checked release IDs
+        if: ${{ !cancelled() && hashFiles('.gmg-heartbeat-state.json') != '' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .gmg-heartbeat-state.json
+          key: ${{ steps.prior.outputs.cache-primary-key }}
