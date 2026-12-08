@@ -29,6 +29,7 @@ PILOT_TIME = ZoneInfo("America/Los_Angeles")
 PROJECT_ID = re.compile(r"[0-9a-f]{32}")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 MANAGEMENT_ACTIONS = {"accept", "decline", "activate", "complete"}
+CONFIRMED_VOLUNTEER = {"accepted", "assigned"}
 
 
 class ProjectError(ValueError):
@@ -108,7 +109,7 @@ def _artifact_url(value: str) -> str:
 def _summary(project_id: str, state: dict) -> dict:
     filled = dict.fromkeys(state["roles"], 0)
     for application in state["applications"].values():
-        if application["status"] == "accepted":
+        if application["status"] in CONFIRMED_VOLUNTEER:
             filled[application["role_id"]] += 1
     return {
         "id": project_id,
@@ -176,6 +177,7 @@ def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
     recruiting = state["status"] == "recruiting"
     recruiting_open = _applications_open(state, _today())
     has_room = any(role["filled"] < role["capacity"] for role in project["roles"])
+    my_assignment = mine if mine and mine["status"] == "assigned" else None
     project.update(
         can_manage=can_manage,
         recruiting_open=recruiting_open,
@@ -184,20 +186,19 @@ def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
                    and (mine is not None or len(applications) < MAX_APPLICATIONS)),
         can_withdraw=recruiting and bool(mine and mine["status"] == "pending"),
         can_activate=can_manage and recruiting and any(role["filled"] for role in project["roles"]),
-        my_application=_application_summary(mine) if mine else None,
+        my_application=_application_summary(mine) if mine and not my_assignment else None,
+        my_assignment={"role_id": my_assignment["role_id"]} if my_assignment else None,
         applications=[dict(_application_summary(app), name=app["name"], note=app["note"])
-                      for app in applications.values()] if can_manage else [],
+                      for app in applications.values() if app["status"] != "assigned"] if can_manage else [],
+        assigned_volunteers=[{"name": app["name"], "role_id": app["role_id"]}
+                             for app in applications.values() if app["status"] == "assigned"] if can_manage else [],
         outcome=state["outcome"],
         artifact_url=state["artifact_url"],
     )
     return project
 
 
-def create_project(member_id: str, steward: bool, title: str, brief: str, deliverable: str,
-                   deadline: str, roles: list[tuple[str, int]]) -> str:
-    actor = _actor(member_id)
-    if not steward:
-        raise ProjectForbidden("Only a Bay Area CoE steward can publish a project.")
+def _role_specs(roles: list[tuple[str, int]]) -> dict:
     if not 1 <= len(roles) <= MAX_ROLES:
         raise ProjectError(f"Add between one and {MAX_ROLES} named roles.")
     titles = set()
@@ -213,6 +214,14 @@ def create_project(member_id: str, steward: bool, title: str, brief: str, delive
         role_specs[f"role-{index}"] = {"title": title_for_role, "capacity": capacity}
     if sum(role["capacity"] for role in role_specs.values()) > MAX_SEATS:
         raise ProjectError(f"This pilot supports up to {MAX_SEATS} volunteer seats per project.")
+    return role_specs
+
+
+def create_project(member_id: str, steward: bool, title: str, brief: str, deliverable: str,
+                   deadline: str, roles: list[tuple[str, int]]) -> str:
+    actor = _actor(member_id)
+    if not steward:
+        raise ProjectForbidden("Only a Bay Area CoE steward can publish a project.")
     state = {
         "owner": actor,
         "title": _text(title, "the project title", 90),
@@ -220,7 +229,7 @@ def create_project(member_id: str, steward: bool, title: str, brief: str, delive
         "deliverable": _text(deliverable, "the planned deliverable", 300, multiline=True),
         "deadline": _deadline(deadline),
         "status": "recruiting",
-        "roles": role_specs,
+        "roles": _role_specs(roles),
         "applications": {},
         "outcome": "",
         "artifact_url": "",
@@ -230,13 +239,64 @@ def create_project(member_id: str, steward: bool, title: str, brief: str, delive
     return project_id
 
 
+def record_assigned_volunteers(state: dict, roles: list[tuple[str, int]],
+                               volunteers: list[tuple[str | None, str, str]]) -> dict:
+    """Prepare an operator-reviewed staffing update without writing to storage."""
+    if state["status"] != "recruiting":
+        raise ProjectError("Existing volunteers can be recorded while the project is recruiting.")
+    new_roles = _role_specs(roles)
+    if new_roles.keys() != state["roles"].keys():
+        raise ProjectError("Preserve the existing role IDs when recording assigned volunteers.")
+    applications = state["applications"].copy()
+    actors = set()
+    names = set()
+    for member_id, raw_name, role_id in volunteers:
+        name = _text(raw_name, "the assigned volunteer’s name", 100)
+        name_key = " ".join(name.casefold().split())
+        unlinked_actor = expertise_key(f"projects:unlinked:{name_key}")
+        actor = _actor(member_id) if member_id else unlinked_actor
+        if not member_id:
+            actor = next((key for key, app in applications.items()
+                          if app["status"] == "assigned" and " ".join(app["name"].casefold().split()) == name_key), actor)
+        if name_key in names or actor in actors:
+            raise ProjectError("Each assigned volunteer must appear only once.")
+        if role_id not in new_roles:
+            raise ProjectError("Choose an existing role for every assigned volunteer.")
+        actors.add(actor)
+        names.add(name_key)
+        unlinked = applications.pop(unlinked_actor, None) if actor != unlinked_actor else None
+        if unlinked and unlinked["role_id"] != role_id:
+            raise ProjectError("An assigned volunteer already has a different role. Review the existing assignment first.")
+        existing = applications.get(actor) or unlinked
+        if existing:
+            if existing["role_id"] != role_id:
+                raise ProjectError("An assigned volunteer already has a different role. Review the existing request first.")
+            if existing["status"] in CONFIRMED_VOLUNTEER:
+                applications[actor] = existing
+                continue
+        applications[actor] = {
+            "id": existing["id"] if existing else uuid4().hex,
+            "role_id": role_id,
+            "status": "assigned",
+            "name": name,
+            "note": existing["note"] if existing else "",
+        }
+    if len(applications) > MAX_APPLICATIONS:
+        raise ProjectError("This project has reached its application storage limit.")
+    updated = {**state, "roles": new_roles, "applications": applications}
+    if any(_filled(updated, role_id) > role["capacity"] for role_id, role in new_roles.items()):
+        raise ProjectError("Increase the capacity to cover the confirmed volunteers.")
+    return updated
+
+
 def _apply(state: dict, actor: str, display_name: str, form: Mapping[str, str]) -> None:
     if state["owner"] == actor:
         raise ProjectForbidden("Project leads manage roles from this page.")
     if not _applications_open(state, _today()):
         raise ProjectError("Applications have closed for this project.")
     applications = state["applications"]
-    if actor in applications and applications[actor]["status"] in ("pending", "accepted"):
+    if actor in applications and (applications[actor]["status"] == "pending"
+                                  or applications[actor]["status"] in CONFIRMED_VOLUNTEER):
         raise ProjectError("You already have an application for this project.")
     role_id = form.get("role_id", "")
     role = state["roles"].get(role_id)
@@ -256,7 +316,7 @@ def _apply(state: dict, actor: str, display_name: str, form: Mapping[str, str]) 
 
 
 def _filled(state: dict, role_id: str) -> int:
-    return sum(app["status"] == "accepted" and app["role_id"] == role_id
+    return sum(app["status"] in CONFIRMED_VOLUNTEER and app["role_id"] == role_id
                for app in state["applications"].values())
 
 
@@ -287,8 +347,8 @@ def _change_state(state: dict, actor: str, display_name: str, steward: bool,
     if state["status"] != "recruiting":
         raise ProjectError("The team is already finalized for this project.")
     if action == "activate":
-        if not any(app["status"] == "accepted" for app in applications.values()):
-            raise ProjectError("Accept at least one volunteer before starting this project.")
+        if not any(app["status"] in CONFIRMED_VOLUNTEER for app in applications.values()):
+            raise ProjectError("Confirm at least one volunteer before starting this project.")
         for application in applications.values():
             if application["status"] == "pending":
                 application["status"] = "closed"

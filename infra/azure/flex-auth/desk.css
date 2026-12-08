@@ -435,7 +435,7 @@ form[data-pending][aria-busy="true"] {
 
 .project-detail { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
 .project-main-column { display: grid; gap: 1rem; }
-.project-detail h3, .project-review h3, .project-publish h3 { font-size: clamp(1.15rem, 2.7vw, 1.32rem); }
+.project-detail h3, .project-assigned h3, .project-publish h3 { font-size: clamp(1.15rem, 2.7vw, 1.32rem); }
 .project-delivered {
   margin-block-start: 1.15rem;
   padding: .9rem 1rem;
@@ -485,6 +485,31 @@ form[data-pending][aria-busy="true"] {
 .project-publish-roles p { margin: 0 0 .65rem; }
 .project-role-fields { display: grid; max-width: 36rem; }
 .project-role-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.65rem, 6rem); gap: .7rem; }
+.project-review { padding-block: .5rem; }
+.project-review > summary {
+  min-height: 2.75rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  color: var(--accent-strong);
+  font-weight: 750;
+  cursor: pointer;
+}
+.project-review > summary:hover { background: var(--soft); }
+.project-review[open] > summary { margin-block-end: .65rem; }
+.project-assigned-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: .2rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-assigned-list li {
+  display: grid;
+  padding-block: .45rem;
+  border-block-start: 1px solid var(--line);
+}
 .project-review h4 { margin: 0; }
 .project-review-list { margin: 0; padding: 0; list-style: none; }
 .project-review-list li {

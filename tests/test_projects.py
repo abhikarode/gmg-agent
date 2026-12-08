@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -110,6 +111,52 @@ class ProjectTests(unittest.TestCase):
         self.addCleanup(clock.stop)
         storage.start()
         clock.start()
+
+    def test_existing_volunteers_fill_places_and_keep_names_private(self):
+        project_id = _create()
+        _update(project_id, "member", "apply", role_id="role-1", note="Preserve this note.")
+        row = self.table.get_entity(projects.PARTITION, project_id)
+        before = json.loads(row["Snapshot"])
+        roles = [("Design", 2), ("Documentation", 1)]
+        volunteers = [("member", "Confirmed Designer", "role-1"), (None, "Worksheet Writer", "role-2")]
+        updated = projects.record_assigned_volunteers(before, roles, volunteers)
+        self.assertEqual(updated, projects.record_assigned_volunteers(updated, roles, volunteers))
+        linked = [("member", "Confirmed Designer", "role-1"), ("writer", "Worksheet Writer", "role-2")]
+        updated = projects.record_assigned_volunteers(updated, roles, linked)
+        self.assertEqual(len(updated["applications"]), 2)
+        self.assertEqual(updated, projects.record_assigned_volunteers(updated, roles, volunteers))
+        entity = projects._entity(project_id, updated)
+        self.assertNotIn("Worksheet Writer", entity["Summary"])
+        self.table.update_entity(entity, mode=UpdateMode.REPLACE, etag=row.metadata["etag"],
+                                 match_condition=MatchConditions.IfNotModified)
+        manager = _detail(project_id)
+        self.assertEqual(manager["applications"], [])
+        self.assertEqual({person["name"] for person in manager["assigned_volunteers"]},
+                         {"Confirmed Designer", "Worksheet Writer"})
+        self.assertEqual([role["filled"] for role in manager["roles"]], [1, 1])
+        self.assertEqual(_detail(project_id, "writer")["my_assignment"], {"role_id": "role-2"})
+        self.assertEqual(_detail(project_id, "writer")["assigned_volunteers"], [])
+        self.assertIsNone(_detail(project_id, "another")["my_assignment"])
+        with self.assertRaisesRegex(projects.ProjectError, "already have"):
+            _update(project_id, "writer", "apply", role_id="role-1")
+        with self.assertRaisesRegex(projects.ProjectError, "role is full"):
+            _update(project_id, "another", "apply", role_id="role-2")
+        self.assertTrue(manager["can_activate"])
+        _update(project_id, "owner", "activate")
+        self.assertEqual(_detail(project_id)["status"], "active")
+
+    def test_assignment_rejects_duplicate_people_and_over_capacity(self):
+        project_id = _create()
+        row = self.table.get_entity(projects.PARTITION, project_id)
+        before = json.loads(row["Snapshot"])
+        roles = [("Design", 1), ("Documentation", 1)]
+        with self.assertRaisesRegex(projects.ProjectError, "only once"):
+            projects.record_assigned_volunteers(before, roles,
+                                               [("member", "Volunteer", "role-1"), (None, "Volunteer", "role-2")])
+        with self.assertRaisesRegex(projects.ProjectError, "Increase the capacity"):
+            projects.record_assigned_volunteers(before, roles,
+                                               [("member", "First Volunteer", "role-1"), (None, "Second Volunteer", "role-1")])
+        self.assertEqual(before["applications"], {})
 
     def test_validation_and_verified_member_access(self):
         self.assertEqual(projects.list_projects("member", False), [])
