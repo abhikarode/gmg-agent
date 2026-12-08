@@ -145,7 +145,8 @@ h3 { margin: 0 0 .4rem; font-size: 1.16rem; letter-spacing: -.012em; }
 
 .tool-nav { display: flex; flex-wrap: wrap; gap: .2rem .62rem; margin-bottom: 1.15rem; border-bottom: 1px solid var(--line); }
 .tool-nav a {
-  display: inline-grid;
+  display: inline-flex;
+  gap: .4rem;
   min-height: 2.75rem;
   align-items: center;
   padding: .48rem .65rem;
@@ -157,6 +158,16 @@ h3 { margin: 0 0 .4rem; font-size: 1.16rem; letter-spacing: -.012em; }
 }
 .tool-nav a:hover, .tool-nav [aria-current="page"] { color: var(--accent); }
 .tool-nav [aria-current="page"] { border-color: var(--accent); }
+.beta-label {
+  display: inline-block;
+  padding: .13rem .42rem;
+  border-radius: 1rem;
+  background: var(--soft);
+  color: var(--accent-strong);
+  font: 750 .75rem/1.25 ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: normal;
+  vertical-align: middle;
+}
 
 .search, .results {
   padding: clamp(1.05rem, 3vw, 1.8rem);

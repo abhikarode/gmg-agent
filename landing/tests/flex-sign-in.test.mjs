@@ -176,8 +176,9 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           page.setDefaultTimeout(10_000);
           await page.goto(issuer, { waitUntil: "domcontentloaded" });
           await page.getByRole("link", { name: "Continue with LinkedIn" }).click();
-          await page.getByRole("link", { name: "Projects & Requests" }).click();
+          await page.getByRole("link", { name: "Projects & Requests Beta", exact: true }).click();
           await page.waitForURL(board);
+          await page.getByRole("heading", { name: "Projects & Requests Beta", exact: true }).waitFor();
           return page;
         }
 
