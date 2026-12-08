@@ -1,3 +1,9 @@
+const avatar = document.querySelector(".account-avatar img");
+if (avatar) {
+    avatar.addEventListener("error", () => avatar.remove(), { once: true });
+    if (avatar.complete && !avatar.naturalWidth) avatar.remove();
+}
+
 const requestMask = document.querySelector("#request-mask");
 const requestLabel = document.querySelector("#request-label");
 const requestRecovery = requestMask.querySelector(".request-recovery");
@@ -88,11 +94,35 @@ if (peopleSearch) {
     const examples = peopleSearch.parentElement.querySelector(".examples");
     const need = peopleSearch.elements.need;
     const place = peopleSearch.elements.place;
+    const presets = peopleSearch.querySelector("#people-location-presets");
+    const custom = "__custom__";
+    const presetValues = new Set(Array.from(presets.options, option => option.value).filter(value => value !== custom));
+
+    const setLocation = (value, useCustom = !presetValues.has(value)) => {
+        presets.value = useCustom ? custom : value;
+        place.value = value;
+        place.hidden = !useCustom;
+    };
+
+    peopleSearch.querySelector('label[for="people-location"]').htmlFor = presets.id;
+    place.setAttribute("aria-label", "Other location");
+    place.placeholder = "Enter a city or region";
+    setLocation(place.value);
+    presets.hidden = false;
+    presets.addEventListener("change", () => {
+        if (presets.value === custom) {
+            setLocation("", true);
+            place.focus();
+        } else {
+            setLocation(presets.value);
+        }
+    });
+
     for (const example of examples.querySelectorAll("button[data-need]")) {
         example.addEventListener("click", () => {
             if (peopleSearch.getAttribute("aria-busy") === "true") return;
             need.value = example.dataset.need;
-            place.value = example.dataset.place || "";
+            setLocation(example.dataset.place || "");
             need.focus();
         });
     }

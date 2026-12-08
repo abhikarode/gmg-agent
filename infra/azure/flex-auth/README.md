@@ -31,6 +31,10 @@ For a new environment, use the [Microsoft Flex Consumption setup instructions](h
 
 The directory and roster live in private Blob Storage. For a fresh environment, an authorized publisher can set `GMG_BLOB_ACCOUNT_URL` and run the commands below with private files stored outside the checkout. Provide the Flex roster key to the publisher as `GMG_INTERNAL_TOKEN` through a protected environment. Member-authored expertise and the counters live in private Tables. Keep those tables when rebuilding the application.
 
+### Optional LinkedIn connections pilot
+
+Run `python3 prepare_network_pilot.py <approved-connections.csv> <private-output.json>` to build a search snapshot with names, LinkedIn URLs, and recorded work information. Keep both files outside the checkout. Upload the output to the existing private `gmg-directory` container as `snapshots/<sha256>.json`, using the digest printed by the importer. Set `GMG_FLEX_NETWORK_PILOT_SHA256` on the Desk worker to that digest. The Desk merges the export with each active AlmaShines directory version for signed-in users. Clear the app setting to remove the export from search. The roster continues to read its original paired snapshot.
+
 ```sh
 python3 seed_local_directory.py seed --members /path/to/members.json --jobs /path/to/jobs.json
 python3 seed_local_directory.py membership --members /path/to/members.json
@@ -52,7 +56,9 @@ Verify the active deployment in Azure and check LinkedIn sign-in for an approved
 
 For local verification, install the Flex requirements, run `python3 -m unittest discover -s infra/azure/flex-auth -p test_desk.py`, and install Playwright with `npm ci --prefix landing` and `npm exec --prefix landing -- playwright install chromium webkit`. Then run `node --test landing/tests/flex-sign-in.test.mjs` for the browser flow with synthetic LinkedIn and member accounts.
 
-The LinkedIn callback stages a two-minute ticket in private storage. The Desk redeems it from a same-origin form POST, checks that the browser still holds the original OAuth cookie, and deletes the ticket with its Blob ETag before issuing a new session cookie. The browser continues automatically with JavaScript enabled.
+The LinkedIn callback stages a two-minute ticket in private storage. The Desk redeems it from a same-origin form POST, checks that the browser still holds the original OAuth cookie, and deletes the ticket with its Blob ETag before issuing a new session cookie. The browser continues automatically with JavaScript enabled. The signed-in header uses the existing LinkedIn profile permission for the account photo and displays initials when a photo is unavailable. Users with an older Desk session see their photo after their next LinkedIn sign-in.
+
+The public Desk and the WhatsApp sandbox use separate Function Apps. Keep the WhatsApp settings unset on the public Desk and supply the sandbox settings only to its own app.
 
 ## Enable the Bay Area CoE Projects pilot
 

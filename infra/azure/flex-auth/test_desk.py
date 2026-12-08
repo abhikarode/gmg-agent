@@ -7,7 +7,7 @@ from base64 import b64encode
 from http.cookies import SimpleCookie
 from time import time
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import azure.functions as func
 from joserfc import jwt
@@ -63,12 +63,37 @@ class FlexDeskTest(unittest.TestCase):
             else:
                 roster.assert_not_called()
             if complete and response.status_code == 200 and b'/api/desk/complete' in response.data:
-                self.assertEqual(self.finish(response).status_code, 303)
+                self.assertEqual(self.finish(response).status_code, 200)
         return response
 
     def finish(self, response, origin=ORIGIN):
         code = re.search(rb'name="code" value="([A-Za-z0-9_-]+)"', response.data)[1].decode()
         return self.post("/api/desk/complete", {"code": code}, origin=origin)
+
+    def test_desk_accepts_azure_encoded_padding_in_legacy_cookies(self):
+        # The base64 padding varies with the length of the encrypted identity.
+        for name_length, expected_padding in ((0, 1), (20, 0), (42, 2)):
+            identity = {"sub": "fixture-sub", "name": "a" * name_length, "rosterKey": KEY}
+            padded = flex.cipher.encrypt(json.dumps(identity).encode()).decode()
+            self.assertEqual(len(padded) - len(padded.rstrip("=")), expected_padding)
+            for cookie in (padded, quote(padded, safe=""), padded.rstrip("=")):
+                with self.subTest(padding=expected_padding, escaped="%" in cookie), \
+                        patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                        patch.object(flex, "find_members", return_value=[]):
+                    self.client.set_cookie(member_desk.DESK_COOKIE, cookie, domain=urlsplit(ORIGIN).hostname)
+                    self.assertEqual(self.get(flex.linkedin_desk_route).status_code, 200)
+
+    def test_cookie_transport_preserves_expiry_and_signature_validation(self):
+        identity = json.dumps({"sub": "fixture-sub", "name": "", "rosterKey": KEY}).encode()
+        expired = flex.cipher.encrypt_at_time(identity, int(time()) - member_desk.DESK_SESSION_AGE - 1).decode()
+        valid = flex.cipher.encrypt(identity).decode()
+        index = 20
+        tampered = valid[:index] + ("B" if valid[index] == "A" else "A") + valid[index + 1:]
+        for token in (expired, tampered, valid + "=", valid[:index] + "%26" + valid[index:]):
+            with self.subTest(token_length=len(token)), patch.object(flex, "lookup_member_key") as roster:
+                self.client.set_cookie(member_desk.DESK_COOKIE, quote(token, safe="%"), domain=urlsplit(ORIGIN).hostname)
+                self.assertEqual(self.get(flex.linkedin_desk_route).status_code, 401)
+                roster.assert_not_called()
 
     def test_authenticated_search_and_logout(self):
         self.assertEqual(self.get("/api/desk").status_code, 401)
@@ -82,15 +107,20 @@ class FlexDeskTest(unittest.TestCase):
         with patch.object(flex, "lookup_member_key", return_value="fixture-member"):
             self.assertEqual(self.finish(response, origin="https://elsewhere.example").status_code, 403)
             joined = self.finish(response)
-            self.assertEqual((joined.status_code, joined.location), (303, "/api/desk?from=linkedin&session=v2"))
+            self.assertEqual(joined.status_code, 200)
+            self.assertIsNone(joined.location)
+            self.assertIn(f'href="{flex.linkedin_desk_route}"'.encode(), joined.data)
+            delivery_script = re.search(b"<script>(.*?)</script>", joined.data, re.S)[1]
+            delivery_hash = b64encode(hashlib.sha256(delivery_script).digest()).decode()
+            self.assertIn("sha256-" + delivery_hash, joined.headers["Content-Security-Policy"])
             self.assertEqual(self.finish(response).status_code, 401)
         cookie, = joined.headers.getlist("Set-Cookie")
         self.assertTrue(cookie.startswith(member_desk.DESK_COOKIE + "="))
         self.assertTrue(all(flag in cookie for flag in ("Secure", "HttpOnly", "SameSite=Lax")))
         self.assertNotIn("fixture-sub", cookie)
         with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                patch.object(flex, "exact_members", return_value=[{"name": "Kavya Deshmukh"}]) as search:
-            landing = self.get(joined.location)
+                patch.object(flex, "find_members", return_value=[{"name": "Kavya Deshmukh"}]) as search:
+            landing = self.get(flex.linkedin_desk_route)
             self.assertEqual(landing.status_code, 200)
             self.assertIn(b"Find member", landing.data)
             self.assertEqual(landing.headers["Cache-Control"], "no-store")
@@ -116,7 +146,7 @@ class FlexDeskTest(unittest.TestCase):
             self.assertEqual(self.get("/api/desk").status_code, 401)
 
     def test_membership_is_rechecked_and_no_results_leak(self):
-        with patch.object(flex, "exact_members") as search:
+        with patch.object(flex, "find_members") as search:
             self.assertEqual(self.callback(member=None).status_code, 403)
             self.assertEqual(self.get("/api/desk").status_code, 401)
             self.assertEqual(self.callback().status_code, 200)
@@ -161,14 +191,14 @@ class FlexDeskTest(unittest.TestCase):
         self.assertEqual(self.finish(response).status_code, 401)
         self.client = correct_browser
         with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                patch.object(flex, "exact_members", return_value=[]):
+                patch.object(flex, "find_members", return_value=[]):
             old_cookie = flex.cipher.encrypt(json.dumps({"sub": "fixture", "rosterKey": KEY}).encode()).decode()
             domain = urlsplit(ORIGIN).hostname
             self.client.set_cookie(member_desk.PREVIOUS_DESK_COOKIE, old_cookie, domain=domain)
             self.assertEqual(self.get("/api/desk").status_code, 200)
             self.assertEqual(self.get("/api/desk?from=linkedin").status_code, 200)
             self.assertEqual(self.get("/api/desk?from=linkedin&session=v2").status_code, 401)
-            self.assertEqual(self.finish(response).status_code, 303)
+            self.assertEqual(self.finish(response).status_code, 200)
             self.assertEqual(self.get("/api/desk?from=linkedin&session=v2").status_code, 200)
             self.post("/api/desk/logout")
             self.assertEqual(self.get("/api/desk").status_code, 401)
@@ -203,7 +233,33 @@ class FlexDeskTest(unittest.TestCase):
                 with patch.object(flex.oauth.linkedin, "userinfo", return_value={
                     "sub": subject, "email": EMAIL, "email_verified": verified,
                 }):
-                    self.assertEqual(flex.verified_email(claims, token), expected)
+                    self.assertEqual(flex.verified_profile(claims, token)[0], expected)
+
+    def test_linkedin_avatar_validation_and_cookie_size(self):
+        url = "https://media.licdn.com/dms/image/" + "a" * 725
+        identity = {"sub": "😀" * 200, "name": "😀" * 200, "rosterKey": KEY}
+        self.assertEqual(flex.linkedin_avatar(url), url)
+        for invalid in ("http://media.licdn.com/dms/image/a", "https://evil.test/dms/image/a",
+                        "https://media.licdn.com@evil.test/dms/image/a",
+                        "https://evil.test@media.licdn.com/dms/image/a", url + "left-too-long"):
+            self.assertIsNone(flex.linkedin_avatar(invalid))
+        with flex.web.test_request_context(base_url=ORIGIN):
+            flex.desk_profile(identity, {"picture": url}, {}, None)
+            self.assertEqual(identity["picture"], url)
+            response = flex.desk_session_delivery(identity)
+        cookie, = response.headers.getlist("Set-Cookie")
+        self.assertLess(len(cookie), 4096)
+        value = cookie.partition("=")[2].partition(";")[0]
+        self.assertEqual(member_desk.desk_identity(flex.cipher, value), identity)
+
+    def test_optional_linkedin_picture_timeout_keeps_identity(self):
+        claims = {"sub": "fixture-sub"}
+        identity = {"sub": claims["sub"], "name": "Fixture Member", "rosterKey": KEY}
+        token = {"access_token": "fixture-token"}
+        with patch.object(flex.oauth.linkedin, "userinfo", side_effect=Timeout) as userinfo:
+            flex.desk_profile(identity, claims, token, None)
+        userinfo.assert_called_once_with(token=token, timeout=(1, 1.5))
+        self.assertNotIn("picture", identity)
 
     def test_public_start_redirects_without_outbound_io(self):
         with patch("requests.sessions.Session.send", side_effect=AssertionError("Unexpected outbound request")):
@@ -241,6 +297,7 @@ class FlexDeskTest(unittest.TestCase):
             "iss": linkedin.server_metadata["issuer"], "aud": linkedin.client_id,
             "iat": int(time()), "exp": int(time()) + 60, "sub": "fixture-sub",
             "email": EMAIL, "email_verified": True,
+            "picture": "https://media.licdn.com/dms/image/fixture-signed-picture",
         }
         middleware = func.WsgiMiddleware(flex.web.wsgi_app)
 
@@ -281,7 +338,7 @@ class FlexDeskTest(unittest.TestCase):
                 with patch("requests.sessions.Session.send", side_effect=provider_response), \
                         patch.dict(linkedin.server_metadata), \
                         patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                        patch.object(flex, "exact_members", return_value=[]):
+                        patch.object(flex, "find_members", return_value=[]):
                     callback = visit("/api/callback/linkedin?" + urlencode({"code": "fixture-code", "state": state}),
                                      f"{oauth_cookie.key}={oauth_cookie.value}")
                     self.assertEqual(callback.status_code, result)
@@ -290,12 +347,12 @@ class FlexDeskTest(unittest.TestCase):
                         self.assertFalse(response_cookies)
                         code = re.search(rb'name="code" value="([A-Za-z0-9_-]+)"', callback.get_body())[1].decode()
                         joined = visit("/api/desk/complete", f"{oauth_cookie.key}={oauth_cookie.value}", code=code)
-                        self.assertEqual(joined.status_code, 303)
+                        self.assertEqual(joined.status_code, 200)
                         desk_cookie = cookies(joined)[member_desk.DESK_COOKIE]
                         self.assertNotIn(oauth_cookie.key, response_cookies)
                         self.assertTrue(desk_cookie["secure"] and desk_cookie["httponly"])
                         header = f"{desk_cookie.key}={desk_cookie.value}; {oauth_cookie.key}={oauth_cookie.value}"
-                        desk = visit(joined.headers["Location"], header)
+                        desk = visit(flex.linkedin_desk_route, header)
                         self.assertEqual(desk.status_code, 200)
                         self.assertEqual(cookies(desk)[oauth_cookie.key].value, "")
                     else:
@@ -320,7 +377,7 @@ class FlexDeskTest(unittest.TestCase):
             self.assertIs(auth["desk"], True)
         with patch.object(flex, "relay_blob") as relay, \
                 patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                patch.object(flex, "exact_members", return_value=[]), \
+                patch.object(flex, "find_members", return_value=[]), \
                 patch.dict(os.environ, {"GMG_FLEX_TOOLS_ENABLED": "1", "GMG_FLEX_PEOPLE_ENABLED": "1"}):
             callback = self.callback(mode=False)
             self.assertEqual(callback.status_code, 200)
@@ -359,6 +416,29 @@ class FlexDeskTest(unittest.TestCase):
             }])
             self.assertEqual(member_desk.exact_members("Kavya"), [])
 
+    def test_find_members_ranks_exact_and_whole_words_before_prefixes(self):
+        names = ["Anil Kadlag Patil", "Anil Karan", "Arun Kadlag", "Anil Kadlag",
+                 "Anil Kadlagkar", "अनिल कडलग"]
+        with patch.object(member_desk, "published_version", return_value="name-search-fixture"), \
+                patch.object(member_desk, "published_snapshot", return_value={
+                    "users": [{"name": name} for name in names]
+                }):
+            def results(query):
+                return [card["name"] for card in member_desk.find_members(query)]
+
+            for query in ("Anil", "Kadlag", "Anil Kad"):
+                with self.subTest(query=query):
+                    self.assertIn("Anil Kadlag", results(query))
+
+            self.assertEqual(results(" ANIL  Kadlág ")[0], "Anil Kadlag")
+            self.assertLess(results("Kadlag").index("Anil Kadlag"), results("Kadlag").index("Anil Kadlagkar"))
+            self.assertEqual(results("अनिल"), ["अनिल कडलग"])
+            self.assertEqual(results("Anil Anil"), [])
+            self.assertEqual(results("A"), [])
+            self.assertEqual(results("*"), [])
+            self.assertEqual([card["name"] for card in member_desk.exact_members("Anil Kadlag")], ["Anil Kadlag"])
+            self.assertEqual(member_desk.exact_members("Anil"), [])
+
     def test_tools_require_current_membership_and_same_origin_writes(self):
         for name in ("ask", "opportunities", "expertise", "people"):
             path = f"/api/desk/{name}"
@@ -374,7 +454,7 @@ class FlexDeskTest(unittest.TestCase):
 
         self.assertEqual(self.callback().status_code, 200)
         with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                patch.object(flex, "exact_members", return_value=[]), \
+                patch.object(flex, "find_members", return_value=[]), \
                 patch.dict(os.environ, {"GMG_FLEX_TOOLS_ENABLED": "0"}):
             self.assertNotIn(b"Community Desk tools", self.get("/api/desk").data)
             self.assertIn(b"Community Desk tools", self.get("/api/desk?tools=preview").data)
@@ -420,7 +500,7 @@ class FlexDeskTest(unittest.TestCase):
         ])
         self.assertEqual(self.callback().status_code, 200)
         with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
-                patch.object(flex, "exact_members", return_value=[]), \
+                patch.object(flex, "find_members", return_value=[]), \
                 patch.dict(os.environ, {"GMG_FLEX_TOOLS_ENABLED": "1", "GMG_FLEX_PEOPLE_ENABLED": "0"}), \
                 patch("desk_tools.find_people", autospec=find_people,
                       return_value=(result, "pilot allowance reached")) as search:

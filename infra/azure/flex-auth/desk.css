@@ -44,7 +44,7 @@
 [hidden] { display: none !important; }
 body { margin: 0; }
 a { color: var(--accent); text-underline-offset: .2em; }
-button, input, textarea { font: inherit; }
+button, input, select, textarea { font: inherit; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 
 .skip-link {
@@ -75,6 +75,47 @@ button, input, textarea { font: inherit; }
   text-decoration: none;
 }
 .brand img { width: 5.25rem; height: 2.75rem; object-fit: contain; }
+.desk-account {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .35rem .75rem;
+  max-width: 45%;
+  text-align: end;
+}
+.account-profile {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-width: 0;
+}
+.account-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 2.125rem;
+  block-size: 2.125rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: .66rem;
+  font-weight: 800;
+}
+.account-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--panel);
+}
+.account-name { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; font-weight: 700; }
+.desk-account button { white-space: nowrap; }
+@media (max-width: 38rem) {
+  .desk-account { flex-direction: column; align-items: flex-end; }
+}
 main { max-width: 72rem; margin-inline: auto; padding: 0 clamp(1rem, 4vw, 2rem) 3rem; }
 .intro {
   position: relative;
@@ -128,7 +169,7 @@ h3 { margin: 0 0 .4rem; font-size: 1.16rem; letter-spacing: -.012em; }
 label { display: block; margin-bottom: .4rem; font-weight: 690; }
 label span[lang="mr"], label .tool-source { color: var(--muted); font-size: .875rem; font-weight: 500; }
 .search-row, .full-desk { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
-input, textarea {
+input, select, textarea {
   min-width: 0;
   padding: .68rem .85rem;
   border: 1px solid var(--field-line);
@@ -136,7 +177,7 @@ input, textarea {
   color: var(--ink);
   background: var(--field);
 }
-input { flex: 1; min-height: 2.85rem; width: min(100%, 15rem); }
+input, select { flex: 1; min-height: 2.85rem; width: min(100%, 15rem); }
 textarea { display: block; width: 100%; margin-bottom: .85rem; resize: vertical; }
 ::placeholder { color: var(--muted); opacity: 1; }
 .action, .quiet {

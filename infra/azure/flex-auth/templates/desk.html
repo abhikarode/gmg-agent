@@ -17,7 +17,16 @@
       <span>Garje Marathi Global</span>
     </a>
     {% if authorized %}
-    <form method="post" action="/api/desk/logout"><button class="quiet">Sign out</button></form>
+    <div class="desk-account">
+      <div class="account-profile">
+        <span class="account-avatar" aria-hidden="true">
+          {{ account_initials or 'GMG' }}
+          {% if account_photo %}<img src="{{ account_photo }}" alt="" width="34" height="34" referrerpolicy="no-referrer" decoding="async">{% endif %}
+        </span>
+        <span class="account-name" dir="auto">{{ account_name or 'Signed in' }}</span>
+      </div>
+      <form method="post" action="/api/desk/logout"><button class="quiet">Sign out</button></form>
+    </div>
     {% endif %}
   </header>
   <main id="desk-content">
@@ -53,14 +62,24 @@
         <h2 id="sign-in-error-title">Sign-in didn’t complete</h2>
         <p class="entry-copy">{{ sign_in_error }}</p>
         {% if sign_in_code %}<p class="entry-copy">Support code <code>{{ sign_in_code }}</code></p>{% endif %}
+        {% if sign_in_reference %}<p class="entry-copy">Sign-in reference <code>{{ sign_in_reference }}</code></p>{% endif %}
         <a class="action" href="{{ retry }}">Try LinkedIn sign-in again</a>
         <a class="quiet" href="{{ landing }}">Back to GMG home</a>
       </section>
+    {% elif denied and linkedin_denial and login_email %}
+      <section class="search" aria-labelledby="membership-email-title">
+        <h2 id="membership-email-title">Check your GMG profile email</h2>
+        <p class="entry-copy">LinkedIn verified <strong>{{ login_email }}</strong>. GMG couldn’t match this address to an active membership.</p>
+        <p class="entry-copy">Already a member? Sign in to the GMG website and add this email to your existing GMG profile. If your profile offers a secondary email field, you can keep your current GMG email.</p>
+        <p class="entry-copy">After the directory updates, return here and try LinkedIn sign-in again.</p>
+        <div class="search-row">
+          <a class="action" href="https://www.garjemarathi.com/" rel="noreferrer">Open GMG website</a>
+          <a class="quiet" href="{{ start }}">Try LinkedIn sign-in again</a>
+        </div>
+      </section>
     {% elif sign_in or denied %}
       <section class="search">
-        {% if linkedin_denial and login_email %}
-          <p class="entry-copy">LinkedIn verified <strong>{{ login_email }}</strong>. GMG couldn’t match this address to an active membership.</p>
-        {% elif linkedin_denial %}
+        {% if linkedin_denial %}
           <p class="entry-copy">GMG requires a verified LinkedIn email. Check your primary email in LinkedIn settings and try again.</p>
         {% else %}
           <p class="entry-copy">{{ 'This LinkedIn account has no verified GMG membership.' if denied else 'Sign in with LinkedIn to open the member directory.' }}</p>
@@ -77,7 +96,7 @@
       <section class="search" aria-labelledby="member-search-title">
         <h2 id="member-search-title">Find a member</h2>
         <form method="post" action="{{ search_route or '/api/desk' }}" data-pending="Searching the member directory…">
-          <label for="member-name">Full name</label>
+          <label for="member-name">Name or part of a name</label>
           <div class="search-row">
             <input id="member-name" name="name" type="search" autocomplete="off" value="{{ query or '' }}" maxlength="100" required>
             <button class="action">Find member</button>
@@ -93,6 +112,7 @@
         {% for member in matches %}
           <li>
             <h3>{{ member.name }}</h3>
+            {% if member.source %}<p class="tool-source">{{ member.source }}</p>{% endif %}
             {% if member.role or member.company %}<p>{{ member.role }}{% if member.role and member.company %} · {% endif %}{{ member.company }}</p>{% endif %}
             {% if member.location %}<p>{{ member.location }}</p>{% endif %}
             {% if member.summary %}<p>{{ member.summary }}</p>{% endif %}
@@ -101,7 +121,7 @@
         {% endfor %}
         </ul>
         {% else %}
-          <p>No exact match for “{{ query }}”. Check the full name{% if people_route %} or <a href="{{ people_route }}">search by expertise</a>{% elif classic_enabled %} or try searching by expertise in the full Desk{% endif %}.</p>
+          <p>No members found for “{{ query }}”. Check the spelling{% if people_route %} or <a href="{{ people_route }}">search by expertise</a>{% elif classic_enabled %} or try searching by expertise in the full Desk{% endif %}.</p>
         {% endif %}
       </section>
       {% endif %}
@@ -127,7 +147,7 @@
       <span class="request-logo"><img src="{{ landing }}/garje-marathi-logo.png" alt="" width="80" height="40"></span>
     </div>
     <p class="request-label" id="request-label" tabindex="-1" autofocus></p>
-    <p class="request-recovery" hidden>This is taking longer than usual. <a href="{{ search_route }}">Return to the Desk</a></p>
+    <p class="request-recovery" hidden>This is taking longer than usual. <a href="{{ search_route or '/api/desk' }}">Return to the Desk</a></p>
   </dialog>
   <p class="request-status" id="request-status" role="status"></p>
   <script>{{ tools_script|safe }}</script>

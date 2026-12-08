@@ -26,6 +26,7 @@ Union City|Vacaville|Vallejo|Walnut Creek|Woodside
 """.replace("\n", "").casefold().split("|"))
 
 DEFAULT_OVERLAY = "bay_area_enrichment.json"
+LINKEDIN_CONNECTION_SOURCE = "Ganu Kaka’s LinkedIn connections export"
 logger = logging.getLogger(__name__)
 
 
@@ -89,6 +90,40 @@ def official_evidence_url(value: object) -> str:
 def _directory_text(value: object) -> str:
     text = public_work_text(value)
     return "" if re.search(r"[\\\x60*_\[\]#]", text) else " ".join(text.split())
+
+
+def merge_network_contacts(members: list[dict], contacts: list[dict]) -> list[dict]:
+    """Merge search records by LinkedIn URL and preserve every roster entry."""
+    links = defaultdict(list)
+    result = []
+    seen = set()
+    for member in members:
+        link = linkedin_path(member.get("profile_url_linkedin"))
+        key = (link, normalize(member.get("name")))
+        if link and key[1] and key in seen:
+            continue
+        seen.add(key)
+        if link:
+            links[link].append(len(result))
+        result.append(member)
+
+    for contact in contacts:
+        link = linkedin_path(contact.get("profile_url_linkedin"))
+        if not link:
+            continue
+        matches = links[link]
+        if not matches:
+            matches.append(len(result))
+            result.append(contact)
+        elif len(matches) == 1:
+            index = matches[0]
+            member = result[index]
+            primary = (member.get("work_experiences") or [{}])[0]
+            if (not public_work_text(primary.get("company")) and not member.get("_gmg_linkedin_work")
+                    and normalize(member.get("name")) == normalize(contact.get("name"))
+                    and contact.get("_gmg_linkedin_work")):
+                result[index] = {**member, "_gmg_linkedin_work": contact["_gmg_linkedin_work"]}
+    return result
 
 
 def load_directory_additions(users: list[dict], path: Path) -> None:

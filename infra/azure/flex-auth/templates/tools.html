@@ -9,8 +9,14 @@
       <textarea id="people-need" name="need" minlength="8" maxlength="600" rows="3" placeholder="I’m starting a business and need help with the books and taxes." required>{{ tool_query or '' }}</textarea>
       <label for="people-location">Location <span class="tool-source">optional</span></label>
       <div class="search-row">
-        <input id="people-location" name="place" list="people-locations" maxlength="90" placeholder="Anywhere" value="{{ people_place or '' }}">
-        <datalist id="people-locations"><option value="Bay Area"><option value="San Francisco"><option value="San Jose"><option value="Mountain View"><option value="San Ramon"><option value="Fremont"><option value="Palo Alto"><option value="Pleasanton"><option value="Mumbai"><option value="Pune"></datalist>
+        <select id="people-location-presets" hidden>
+          <option value="">Anywhere</option>
+          {% for location in ("Bay Area", "San Francisco", "San Jose", "Mountain View", "San Ramon", "Fremont", "Palo Alto", "Pleasanton", "Mumbai", "Pune") %}
+          <option value="{{ location }}">{{ location }}</option>
+          {% endfor %}
+          <option value="__custom__">Other location…</option>
+        </select>
+        <input id="people-location" name="place" maxlength="90" placeholder="Anywhere" value="{{ people_place or '' }}">
         <button class="action" type="submit">Find matches</button>
       </div>
     </form>
@@ -25,7 +31,7 @@
   {% elif tool == 'ask' %}
     <form method="post" action="/api/desk/ask" data-pending="Finding an answer…">
       <label for="gmg-question">Ask about the GMG community</label>
-      <textarea id="gmg-question" name="question" maxlength="2000" rows="3" required>{{ tool_query or '' }}</textarea>
+      <textarea id="gmg-question" name="question" maxlength="2000" rows="3" placeholder="Who works at AWS?" required>{{ tool_query or '' }}</textarea>
       <button class="action">Ask GMG</button>
     </form>
   {% elif tool == 'opportunities' %}

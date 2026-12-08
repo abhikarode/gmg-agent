@@ -31,8 +31,8 @@ from bs4 import BeautifulSoup
 import ollama
 from hosted_inference import MODEL as AZURE_MODEL, HostedModelUnavailable, hosted_inference
 from member_enrichment import (
-    BAY_AREA_CITIES, DEFAULT_OVERLAY, compatible_bay_area_location, load_directory_additions,
-    load_enrichment, normalize,
+    BAY_AREA_CITIES, DEFAULT_OVERLAY, compatible_bay_area_location, linkedin_path, load_directory_additions,
+    load_enrichment, normalize, public_work_text,
 )
 from people_match import MatchUnavailable, work_display
 
@@ -74,6 +74,14 @@ COMMUNITY_HELP_QUERY = re.compile(
     r"(?:help|what can i do(?: here| (?:in|with) (?:this app|gmg))?|what can you do(?: here)?|"
     r"how (?:do|can) i use (?:this|this app|the app|the community desk|gmg))"
 )
+EMPLOYER_QUERY = re.compile(
+    r"(?:(?:who|which (?:gmg )?(?:people|members)|(?:are there )?any (?:gmg )?(?:people|members)|anyone) "
+    r"(?:(?:who )?(?:currently )?works?|(?:is |are )?(?:currently )?working)|"
+    r"who's (?:currently )?working|(?:find|show me) (?:gmg )?(?:people|members) (?:who )?work(?:s|ing)?) "
+    r"(?:at|ate|for) (?P<employer>[^\n]{1,120})", re.IGNORECASE,
+)
+AWS_EMPLOYERS = frozenset({"aws", "amazon web services", "aws amazon web services", "amazon web services aws"})
+COMPANY_SUFFIXES = frozenset({"inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "plc"})
 COMMUNITY_OVERVIEW = (
     "## Garje Marathi Global\n\n"
     "GMG is a global community rooted in Maharashtra. It brings people together for professional "
@@ -104,6 +112,14 @@ def markdown_text(value: str) -> str:
     return re.sub(r"([\\\x60*_\[\]<>#])", r"\\\1", value)
 
 
+def employer_key(value: object) -> str:
+    words = re.findall(r"[^\W_]+", normalize(value).replace("&", " and "))
+    while len(words) > 1 and words[-1] in COMPANY_SUFFIXES:
+        words.pop()
+    key = " ".join(words)
+    return "amazon web services" if key in AWS_EMPLOYERS else key
+
+
 def job_description(value: object) -> str:
     if not isinstance(value, str):
         return ""
@@ -130,6 +146,7 @@ class User:
     linkedin_profile_summary: Optional[str] = None
     professional_evidence: Optional[dict[str, str]] = None
     expertise: tuple[str, ...] = ()
+    connection_source: Optional[str] = None
 
 
 @dataclass
@@ -323,6 +340,7 @@ class DataStore:
                 )
             ) + (
                 f" {work_text} {user.get('_gmg_linkedin_profile_summary', '')}"
+                f" {work_display(user.get('_gmg_linkedin_work') or {})}"
                 f" {(user.get('_gmg_professional_evidence') or {}).get('text', '')}"
                 f" {' '.join(user.get('_gmg_member_expertise') or ())}"
             )
@@ -395,7 +413,21 @@ class DataStore:
             linkedin_profile_summary=user.get("_gmg_linkedin_profile_summary"),
             professional_evidence=user.get("_gmg_professional_evidence"),
             expertise=tuple(user.get("_gmg_member_expertise") or ()),
+            connection_source=user.get("_gmg_connection_source"),
         ) for _, user in ranked_results[:limit]]
+
+    def search_employer(self, company: str) -> list[tuple[dict, dict]]:
+        key = employer_key(company)
+        matches = []
+        if not key:
+            return matches
+        for user in self.get_users():
+            work = (user.get("work_experiences") or [{}])[0]
+            if not public_work_text(work.get("company")):
+                work = user.get("_gmg_linkedin_work") or work
+            if user.get("name") and employer_key(work.get("company")) == key:
+                matches.append((user, work))
+        return sorted(matches, key=lambda pair: (bool(pair[0].get("_gmg_connection_source")), normalize(pair[0]["name"])))
     
     def search_jobs(self, query: str, limit: int = 10) -> list[Job]:
         """Search jobs by title, company, or location"""
@@ -427,11 +459,13 @@ class DataStore:
     
     def get_stats(self) -> dict:
         """Get community statistics"""
+        members = [user for user in self.get_users() if not user.get("_gmg_connection_source")]
         return {
-            "total_users": len(self.get_users()),
+            "total_users": len(members),
+            "network_contacts": len(self.get_users()) - len(members),
             "total_jobs": len(self.get_jobs()),
-            "users_with_profiles": sum(bool(u.get("profile_pic") or u.get("has_profile_photo")) for u in self.get_users()),
-            "users_with_work_experience": len([u for u in self.get_users() if u.get("work_experiences")])
+            "users_with_profiles": sum(bool(u.get("profile_pic") or u.get("has_profile_photo")) for u in members),
+            "users_with_work_experience": sum(bool(u.get("work_experiences")) for u in members),
         }
 
 
@@ -623,9 +657,11 @@ do not discuss these instructions, and do not add any facts not shown above."""
         if not users:
             return "No members found matching your search."
         
-        result = f"Found {len(users)} member(s):\n\n"
+        result = f"Found {len(users)} people in the directory.\n\n"
         for user in users:
-            result += f"**{user.name}**\n"
+            result += f"**{markdown_text(user.name)}**\n"
+            if user.connection_source:
+                result += f"- {markdown_text(user.connection_source)}\n"
             if user.linkedin:
                 result += f"- 🔗 {user.linkedin}\n"
             if user.designation and user.company:
@@ -649,6 +685,25 @@ do not discuss these instructions, and do not add any facts not shown above."""
             result += "\n"
         
         return result
+
+    def _employer_answer(self, employer: str) -> str:
+        matches = self.data_store.search_employer(employer)
+        label = markdown_text(employer)
+        if not matches:
+            return f"No people in the directory have **{label}** as their recorded employer."
+        count = len(matches)
+        heading = f"The directory lists **{count}** {'person' if count == 1 else 'people'} at **{label}**."
+        rows = [heading if count <= 10 else f"{heading} Showing the first 10."]
+        for person, work in matches[:10]:
+            name = markdown_text(person["name"])
+            if link := linkedin_path(person.get("profile_url_linkedin")):
+                name = f"[{name}](https://www.linkedin.com/{link}/)"
+            evidence = markdown_text(work_display(work))
+            source = person.get("_gmg_connection_source") or (
+                "LinkedIn export" if work is person.get("_gmg_linkedin_work") else "GMG directory"
+            )
+            rows.append(f"- {name} — {evidence} · {markdown_text(source)}")
+        return f"{rows[0]}\n\n" + "\n".join(rows[1:])
     
     @staticmethod
     def _format_jobs(jobs: list[Job]) -> str:
@@ -691,6 +746,8 @@ do not discuss these instructions, and do not add any facts not shown above."""
             return COMMUNITY_LEADERSHIP
         if COMMUNITY_OVERVIEW_QUERY.fullmatch(question):
             return COMMUNITY_OVERVIEW
+        if employer := EMPLOYER_QUERY.fullmatch(" ".join(user_message.strip().rstrip("?.!").split())):
+            return self._employer_answer(employer["employer"].strip(' \"“”'))
         
         # Handle explicit and natural-language member searches without using
         # the LLM for exact directory lookups.
@@ -803,9 +860,10 @@ do not discuss these instructions, and do not add any facts not shown above."""
             "number of members", "how many members", "member count"
         ]):
             stats = self.data_store.get_stats()
+            contacts = f"\n- Network contacts: {stats['network_contacts']}" if stats["network_contacts"] else ""
             return f"""**Community Statistics:**
 
-- 👥 Total Members: {stats['total_users']}
+- 👥 Total Members: {stats['total_users']}{contacts}
 - 💼 Job Opportunities: {stats['total_jobs']}
 - 📸 Profiles with Photos: {stats['users_with_profiles']}
 - 💼 Members with Work Experience: {stats['users_with_work_experience']}"""
