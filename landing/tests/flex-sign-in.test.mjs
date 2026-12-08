@@ -188,7 +188,13 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           const projectUrl = lead.url().split("?")[0];
           assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
           await lead.getByText(/viewing this project as its coordinator/).waitFor();
-          assert.equal(await lead.getByRole("link", { name: "Review volunteer requests" }).getAttribute("href"), "#volunteer-requests");
+          const review = lead.locator("#volunteer-requests > summary");
+          const emptyReview = lead.getByText("No volunteer requests yet.", { exact: true });
+          assert.equal(await emptyReview.isVisible(), false);
+          await review.click();
+          await emptyReview.waitFor();
+          await review.press("Enter");
+          await emptyReview.waitFor({ state: "hidden" });
           assert.equal(await lead.getByRole("link", { name: "Volunteer for a role" }).count(), 0);
           assert.equal(await lead.getByRole("button", { name: "Request to volunteer" }).count(), 0);
 
@@ -200,6 +206,7 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           await volunteer.getByRole("link", { name: "Volunteer for a role" }).click();
           assert.equal(new URL(volunteer.url()).hash, "#volunteer-roles");
           assert.equal(await volunteer.getByText(/viewing this project as its coordinator/).count(), 0);
+          assert.equal(await volunteer.locator("#volunteer-requests").count(), 0);
           await volunteer.getByRole("radio", { name: /Workshop facilitator/ }).check();
           await volunteer.getByLabel(/Note to the coordinator/).fill("Synthetic private volunteer note.");
           await volunteer.getByRole("button", { name: "Request to volunteer" }).click();
@@ -207,8 +214,11 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           assert.equal(await volunteer.getByText("Synthetic private volunteer note.").count(), 0);
 
           await lead.goto(projectUrl, { waitUntil: "domcontentloaded" });
+          await review.click();
           await lead.getByText("Synthetic private volunteer note.", { exact: true }).waitFor();
           await lead.getByRole("button", { name: "Accept Fixture Volunteer for Workshop facilitator" }).click();
+          await lead.getByText("Volunteer confirmed for the role.", { exact: true }).waitFor();
+          assert.equal(await lead.locator("#volunteer-requests").evaluate(section => section.open), true);
           await lead.getByRole("button", { name: "Start project" }).click();
           await lead.getByLabel("What did the team deliver?").fill("The fixture team completed the bilingual workshop kit.");
           await lead.getByLabel(/Link to the work/).fill("https://example.test/workshop-kit");

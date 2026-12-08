@@ -39,6 +39,50 @@
     </section>
     {{ feedback() }}
 
+    {% if project.can_manage %}
+    <details class="search project-review" id="volunteer-requests"{% if request.args.get('updated') in ('accept', 'decline') or draft.get('action') in ('accept', 'decline') %} open{% endif %}>
+      <summary>Review volunteer requests</summary>
+      {% if project.applications %}
+      <ul class="project-review-list">
+        {% for application in project.applications %}
+        {% set applied_role = project.roles|selectattr('id', 'equalto', application.role_id)|first %}
+        <li>
+          <div class="project-review-description">
+            <h4>{{ application.name }}</h4>
+            <p class="tool-source">{% if applied_role %}{{ applied_role.title }} · {% endif %}{{ application_states[application.status] }}</p>
+            {% if application.note %}<p class="project-text">{{ application.note }}</p>{% endif %}
+          </div>
+          {% if application.status == 'pending' and project.status == 'recruiting' and applied_role %}
+          <div class="project-review-actions">
+            {% if applied_role.filled < applied_role.capacity %}
+              {{ review_button('accept', 'Accept', application, applied_role, 'action') }}
+            {% endif %}
+            {{ review_button('decline', 'Decline', application, applied_role, 'quiet') }}
+          </div>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty-state">No volunteer requests yet.</p>
+      {% endif %}
+    </details>
+    {% if project.assigned_volunteers %}
+    <section class="search project-assigned" aria-labelledby="project-assigned-title">
+      <h3 id="project-assigned-title">Already assigned</h3>
+      <ul class="project-assigned-list">
+        {% for volunteer in project.assigned_volunteers %}
+        {% set assigned_role = project.roles|selectattr('id', 'equalto', volunteer.role_id)|first %}
+        <li>
+          <strong>{{ volunteer.name }}</strong>
+          {% if assigned_role %}<span class="tool-source">{{ assigned_role.title }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% endif %}
+
     <div class="project-detail">
       <div class="project-main-column">
         <section class="search project-delivery" aria-labelledby="project-deliverable-title">
@@ -64,7 +108,7 @@
               <button class="action" type="submit">Start project</button>
             </form>
             {% else %}
-            <p>Accept at least one volunteer to start the project.</p>
+            <p>Confirm at least one volunteer to start the project.</p>
             {% endif %}
           {% elif project.status == 'active' %}
             <form method="post" action="{{ project_url }}" data-pending="Sharing what the team delivered…">
@@ -84,9 +128,15 @@
 
       <section class="search project-volunteer" id="volunteer-roles" aria-labelledby="project-roles-title" tabindex="-1">
         <h3 id="project-roles-title">Volunteer roles</h3>
+        {% if project.my_assignment %}
+        {% set assigned_role = project.roles|selectattr('id', 'equalto', project.my_assignment.role_id)|first %}
+        <div class="project-own-request">
+          <p><strong>You’re already assigned{% if assigned_role %} · {{ assigned_role.title }}{% endif %}</strong></p>
+        </div>
+        {% endif %}
         {% if project.can_manage and project.recruiting_open %}
         <p>You’re viewing this project as its coordinator. Other signed-in GMG members can choose an open role and submit a request here.</p>
-        <p class="tool-source">The counts below show volunteers you’ve accepted through the Desk. <a href="#volunteer-requests">Review volunteer requests</a>.</p>
+        <p class="tool-source">Filled places include team members already assigned and volunteer requests accepted through the Desk.</p>
         {% endif %}
         {% if project.my_application %}
         {% set own_role = project.roles|selectattr('id', 'equalto', project.my_application.role_id)|first %}
@@ -135,35 +185,6 @@
       </section>
     </div>
 
-    {% if project.can_manage %}
-    <section class="search project-review" id="volunteer-requests" aria-labelledby="project-review-title" tabindex="-1">
-      <h3 id="project-review-title">Volunteer requests</h3>
-      {% if project.applications %}
-      <ul class="project-review-list">
-        {% for application in project.applications %}
-        {% set applied_role = project.roles|selectattr('id', 'equalto', application.role_id)|first %}
-        <li>
-          <div class="project-review-description">
-            <h4>{{ application.name }}</h4>
-            <p class="tool-source">{% if applied_role %}{{ applied_role.title }} · {% endif %}{{ application_states[application.status] }}</p>
-            {% if application.note %}<p class="project-text">{{ application.note }}</p>{% endif %}
-          </div>
-          {% if application.status == 'pending' and project.status == 'recruiting' and applied_role %}
-          <div class="project-review-actions">
-            {% if applied_role.filled < applied_role.capacity %}
-              {{ review_button('accept', 'Accept', application, applied_role, 'action') }}
-            {% endif %}
-            {{ review_button('decline', 'Decline', application, applied_role, 'quiet') }}
-          </div>
-          {% endif %}
-        </li>
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p class="tool-source">No requests yet.</p>
-      {% endif %}
-    </section>
-    {% endif %}
   </div>
 {% else %}
   <div class="projects-board">
