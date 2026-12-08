@@ -187,12 +187,19 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           await lead.getByRole("heading", { name: title, exact: true }).waitFor();
           const projectUrl = lead.url().split("?")[0];
           assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
+          await lead.getByText(/viewing this project as its coordinator/).waitFor();
+          assert.equal(await lead.getByRole("link", { name: "Review volunteer requests" }).getAttribute("href"), "#volunteer-requests");
+          assert.equal(await lead.getByRole("link", { name: "Volunteer for a role" }).count(), 0);
+          assert.equal(await lead.getByRole("button", { name: "Request to volunteer" }).count(), 0);
 
           const volunteer = await signIn("project-volunteer");
           await volunteer.waitForFunction(() => document.querySelector(".account-avatar img")?.naturalWidth > 0);
           assert.equal(await volunteer.locator(".account-name").innerText(), "Fixture Volunteer");
           assert.equal(await volunteer.getByRole("link", { name: "Publish a project" }).count(), 0);
           await volunteer.getByRole("link", { name: title }).click();
+          await volunteer.getByRole("link", { name: "Volunteer for a role" }).click();
+          assert.equal(new URL(volunteer.url()).hash, "#volunteer-roles");
+          assert.equal(await volunteer.getByText(/viewing this project as its coordinator/).count(), 0);
           await volunteer.getByRole("radio", { name: /Workshop facilitator/ }).check();
           await volunteer.getByLabel(/Note to the coordinator/).fill("Synthetic private volunteer note.");
           await volunteer.getByRole("button", { name: "Request to volunteer" }).click();

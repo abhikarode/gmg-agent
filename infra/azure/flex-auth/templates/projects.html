@@ -32,6 +32,9 @@
         {% if project.status == 'recruiting' %}
         <p class="tool-source">{{ 'Closed after' if project.recruiting_open is sameas false else 'Apply by' }} {{ deadline_label(project) }} <span class="project-timezone">Pacific time</span></p>
         {% endif %}
+        {% if project.can_apply %}
+        <a class="action project-volunteer-link" href="#volunteer-roles">Volunteer for a role</a>
+        {% endif %}
       </div>
     </section>
     {{ feedback() }}
@@ -79,8 +82,12 @@
         {% endif %}
       </div>
 
-      <section class="search project-volunteer" aria-labelledby="project-roles-title">
+      <section class="search project-volunteer" id="volunteer-roles" aria-labelledby="project-roles-title" tabindex="-1">
         <h3 id="project-roles-title">Volunteer roles</h3>
+        {% if project.can_manage and project.recruiting_open %}
+        <p>You’re viewing this project as its coordinator. Other signed-in GMG members can choose an open role and submit a request here.</p>
+        <p class="tool-source">The counts below show volunteers you’ve accepted through the Desk. <a href="#volunteer-requests">Review volunteer requests</a>.</p>
+        {% endif %}
         {% if project.my_application %}
         {% set own_role = project.roles|selectattr('id', 'equalto', project.my_application.role_id)|first %}
         <div class="project-own-request">
@@ -129,7 +136,7 @@
     </div>
 
     {% if project.can_manage %}
-    <section class="search project-review" aria-labelledby="project-review-title">
+    <section class="search project-review" id="volunteer-requests" aria-labelledby="project-review-title" tabindex="-1">
       <h3 id="project-review-title">Volunteer requests</h3>
       {% if project.applications %}
       <ul class="project-review-list">

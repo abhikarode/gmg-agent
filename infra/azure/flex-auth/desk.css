@@ -373,6 +373,7 @@ form[data-pending][aria-busy="true"] {
 .project-lead-main { flex: 1 1 25rem; min-width: 0; }
 .project-lead-status { flex: 0 0 auto; }
 .project-lead-status p { margin: .45rem 0 0; }
+.project-volunteer-link { margin-block-start: .8rem; }
 .project-chapter { margin: 0 0 .6rem; color: var(--accent-strong); font-size: .875rem; font-weight: 750; }
 .project-title {
   margin: 0 0 .6rem;
