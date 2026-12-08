@@ -48,7 +48,7 @@
       {% endif %}
       <a href="{{ search_route }}" data-pending="Opening the member directory…"{% if not tool %} aria-current="page"{% endif %}>Find people</a>
       {% for slug, title in tool_labels.items() if slug != 'people' %}
-      <a href="/api/desk/{{ slug }}" data-pending="{{ opening_messages[slug] }}"{% if tool == slug %} aria-current="page"{% endif %}>{{ title }}</a>
+      <a href="/api/desk/{{ slug }}" data-pending="{{ opening_messages[slug] }}"{% if tool == slug %} aria-current="page"{% endif %}>{{ title }}{% if slug == 'projects' %} <span class="beta-label">Beta</span>{% endif %}</a>
       {% endfor %}
     </nav>
     {% endif %}
