@@ -128,7 +128,14 @@
     {% endif %}
     {% if authorized and not tool and (people_route or classic_enabled) %}
     <aside class="full-desk">
-      <div><h2>{{ 'Find people by expertise' if tool_labels else 'Explore GMG' }}</h2><p>{{ 'Describe the experience or skills you need.' if tool_labels else 'Search by expertise, find opportunities, ask GMG, or update your profile.' }}</p></div>
+      <div>
+        <h2>{{ 'Find people by expertise' if tool_labels else 'Explore GMG' }}</h2>
+        {% if tool_labels %}
+        <p>Describe the experience or skills you need.</p>
+        {% else %}
+        <p>Search by expertise, {% if opportunities_visible %}find opportunities, {% endif %}ask GMG, or update your profile.</p>
+        {% endif %}
+      </div>
       {% if people_route %}
       <div class="search-row">
         <a class="quiet" href="{{ people_route }}" data-pending="Opening expertise search…">Search by expertise</a>

@@ -28,6 +28,7 @@ For a new environment, use the [Microsoft Flex Consumption setup instructions](h
 | `GMG_INFERENCE_PROVIDER`, `GMG_FOUNDRY_ENDPOINT` | `azure-openai` and the Azure OpenAI or Foundry account endpoint. Grant the identity Cognitive Services OpenAI User and deploy `gpt-6-luna` version `2026-09-22`, US Data Zone Standard, in East US. |
 | `GMG_INFERENCE_DAILY_CALLS`, `GMG_INFERENCE_MONTHLY_CALLS`, `GMG_INFERENCE_AUTHORIZED_UNTIL` | `500`, `4000`, and `2027-11-01T00:00:00Z` for the current pilot. Confirm grant eligibility and dates for another subscription. |
 | `GMG_FLEX_TOOLS_ENABLED`, `GMG_FLEX_PEOPLE_ENABLED`, `GMG_FLEX_CLASSIC_ENABLED` | Set the first two settings to `1`. Leave the Classic switch unset so the retired Container App can stay stopped. |
+| `GMG_FLEX_OPPORTUNITIES_VISIBLE` | Set to `1` to show Opportunities in Desk navigation. The route remains membership-protected and available to the heartbeat when hidden. |
 
 The directory and roster live in private Blob Storage. For a fresh environment, an authorized publisher can set `GMG_BLOB_ACCOUNT_URL` and run the commands below with private files stored outside the checkout. Provide the Flex roster key to the publisher as `GMG_INTERNAL_TOKEN` through a protected environment. Member-authored expertise and the counters live in private Tables. Keep those tables when rebuilding the application.
 
