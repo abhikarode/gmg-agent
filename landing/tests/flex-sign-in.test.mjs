@@ -81,6 +81,66 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           }
         });
       }
+
+      await browserTest.test("a project moves from publishing to volunteering to delivery", async () => {
+        const board = `${desk}/api/desk/projects`;
+        const title = `Bilingual workshop fixture · ${engine.name()}`;
+        const date = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+        const contexts = [];
+        async function signIn(scenario) {
+          const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
+          contexts.push(context);
+          await context.addCookies([{ name: "fixture-scenario", value: scenario, url: issuer }]);
+          const page = await context.newPage();
+          page.setDefaultTimeout(10_000);
+          await page.goto(issuer, { waitUntil: "domcontentloaded" });
+          await page.getByRole("link", { name: "Continue with LinkedIn" }).click();
+          await page.getByRole("link", { name: "Projects & Requests" }).click();
+          await page.waitForURL(board);
+          return page;
+        }
+
+        try {
+          const lead = await signIn("project-steward");
+          await lead.getByLabel("Project title").fill(title);
+          await lead.getByLabel("What are you working on?").fill("Assemble a synthetic workshop for the pilot test.");
+          await lead.getByLabel("What will the team deliver?").fill("A bilingual workshop kit.");
+          await lead.getByLabel(/Apply by/).fill(date);
+          await lead.locator('[name="role_title_1"]').fill("Workshop facilitator");
+          await lead.getByRole("button", { name: "Publish and open recruiting", exact: true }).click();
+          await lead.getByRole("heading", { name: title, exact: true }).waitFor();
+          const projectUrl = lead.url().split("?")[0];
+          assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
+
+          const volunteer = await signIn("approved");
+          assert.equal(await volunteer.getByRole("link", { name: "Publish a project" }).count(), 0);
+          await volunteer.getByRole("link", { name: title }).click();
+          await volunteer.getByRole("radio", { name: /Workshop facilitator/ }).check();
+          await volunteer.getByLabel(/Note to the coordinator/).fill("Synthetic private volunteer note.");
+          await volunteer.getByRole("button", { name: "Request to volunteer" }).click();
+          await volunteer.getByText("Awaiting review", { exact: true }).waitFor();
+          assert.equal(await volunteer.getByText("Synthetic private volunteer note.").count(), 0);
+
+          await lead.goto(projectUrl, { waitUntil: "domcontentloaded" });
+          await lead.getByText("Synthetic private volunteer note.", { exact: true }).waitFor();
+          await lead.getByRole("button", { name: "Accept Fixture Volunteer for Workshop facilitator" }).click();
+          await lead.getByRole("button", { name: "Start project" }).click();
+          await lead.getByLabel("What did the team deliver?").fill("The fixture team completed the bilingual workshop kit.");
+          await lead.getByLabel(/Link to the work/).fill("https://example.test/workshop-kit");
+          await lead.getByRole("button", { name: "Publish outcome" }).click();
+          await lead.getByRole("heading", { name: "What the team delivered" }).waitFor();
+
+          await volunteer.goto(projectUrl, { waitUntil: "domcontentloaded" });
+          await volunteer.getByText("The fixture team completed the bilingual workshop kit.").waitFor();
+          assert.equal(await volunteer.getByRole("link", { name: /View project work/ }).getAttribute("href"),
+            "https://example.test/workshop-kit");
+          assert.equal(await volunteer.getByText("Accepted", { exact: true }).count(), 1);
+          assert.equal(await volunteer.getByRole("heading", { name: "Manage project" }).count(), 0);
+          assert.ok(await volunteer.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        } finally {
+          await Promise.all(contexts.map((context) => context.close()));
+        }
+      });
     });
   }
 });

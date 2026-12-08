@@ -18,6 +18,7 @@ FLEX_FILES = (
     "whatsapp_desk.py",
     "whatsapp_link.py",
     "templates/desk.html",
+    "templates/projects.html",
     "templates/tools.html",
 )
 SHARED_FILES = (
@@ -31,6 +32,7 @@ SHARED_FILES = (
     "member_enrichment.py",
     "membership.py",
     "people_match.py",
+    "projects.py",
     "whatsapp_pilot.py",
 )
 

@@ -30,7 +30,8 @@
       'people': 'Opening expertise search…',
       'ask': 'Opening Ask GMG…',
       'opportunities': 'Loading opportunities…',
-      'expertise': 'Loading your expertise…'
+      'expertise': 'Loading your expertise…',
+      'projects': 'Opening Projects & Requests…'
     } %}
     <nav class="tool-nav" aria-label="Community Desk tools">
       <a href="{{ search_route }}" data-pending="Opening the member directory…"{% if not tool %} aria-current="page"{% endif %}>Find people</a>
@@ -68,6 +69,8 @@
       </section>
     {% elif unavailable %}
       <p role="alert">Member search is temporarily unavailable. <a href="/api/desk">Try again</a>.</p>
+    {% elif tool == 'projects' %}
+      {% include "projects.html" %}
     {% elif tool %}
       {% include "tools.html" %}
     {% else %}

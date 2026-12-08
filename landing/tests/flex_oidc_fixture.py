@@ -27,6 +27,8 @@ sys.path[:0] = [str(project / "infra/azure/flex-auth"), str(project)]
 os.environ.update(
     GMG_FLEX_ORIGIN="https://gmg-fixture.azurewebsites.net",
     GMG_FLEX_CLASSIC_ENABLED="0",
+    GMG_FLEX_PROJECTS_ENABLED="1",
+    GMG_FLEX_PROJECTS_STEWARDS="fixture-steward",
     GMG_FLEX_SESSION_SECRET="synthetic-desk-secret",
     GMG_FLEX_BROKER_SECRET="synthetic-broker",
     GMG_FLEX_ROSTER_SECRET="synthetic-roster",
@@ -35,14 +37,19 @@ os.environ.update(
 )
 
 import function_app as flex
+import projects
 from membership import roster_lookup_key
 from relay_fixture import RelayFixture
+sys.path.insert(0, str(project / "tests"))
+from test_projects import FakeTable
 
 handler = flex.app.get_functions()[0].get_user_function()
 linkedin = flex.oauth.linkedin
 signing_key = RSAKey.generate_key(auto_kid=True)
 member_email = "member@example.test"
-roster_key = roster_lookup_key(member_email, flex.roster_secret)
+steward_email = "steward@example.test"
+members = {roster_lookup_key(member_email, flex.roster_secret): "fixture-member",
+           roster_lookup_key(steward_email, flex.roster_secret): "fixture-steward"}
 landing = project / "landing"
 landing_html = (landing / "index.html").read_text(encoding="utf-8")
 landing_assets = {
@@ -61,11 +68,12 @@ def provider_response(request, **kwargs):
         code = parse_qs(request.body)["code"][0]
         if code == "timeout":
             raise Timeout
-        email = "unmatched@example.test" if code == "unmatched" else member_email
+        email = {"unmatched": "unmatched@example.test", "project-steward": steward_email}.get(code, member_email)
         token = jwt.encode({"alg": "RS256", "kid": signing_key.kid}, {
             "iss": linkedin.server_metadata["issuer"], "aud": linkedin.client_id,
-            "sub": "synthetic-subject", "iat": int(time()), "exp": int(time()) + 120,
+            "sub": email, "iat": int(time()), "exp": int(time()) + 120,
             "email": email, "email_verified": True,
+            "name": "Fixture Coordinator" if email == steward_email else "Fixture Volunteer",
         }, signing_key)
         payload = {"access_token": "synthetic", "token_type": "Bearer", "id_token": token}
     response = Response()
@@ -128,7 +136,8 @@ if __name__ == "__main__":
         linkedin.authorize_url = f"https://localhost:{server.server_port}/oidc/authorize"
         print(server.server_port, flush=True)
         with patch("requests.sessions.Session.send", side_effect=provider_response), \
-                patch.object(flex, "lookup_member_key", side_effect=lambda key, _: "fixture-member" if key == roster_key else None), \
+                patch.object(flex, "lookup_member_key", side_effect=lambda key, _: members.get(key)), \
                 patch.object(flex, "desk_relay_blob", RelayFixture().blob), \
-                patch.object(flex, "exact_members", return_value=[]):
+                patch.object(flex, "exact_members", return_value=[]), \
+                patch.object(projects, "table_client", return_value=FakeTable()):
             server.serve_forever()

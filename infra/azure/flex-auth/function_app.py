@@ -81,6 +81,16 @@ tools_script = (Path(__file__).parent / "desk-tools.js").read_text(encoding="utf
 tools_script_hash = base64.b64encode(hashlib.sha256(tools_script.encode()).digest()).decode()
 tool_labels = {"ask": "Ask GMG", "opportunities": "Opportunities", "expertise": "My expertise"}
 people_route = "/api/desk/people"
+projects_route = "/api/desk/projects"
+project_notices = {
+    "create": "Project published. Members can now volunteer.",
+    "apply": "Application sent. You can track its status here.",
+    "withdraw": "Application withdrawn.",
+    "accept": "Volunteer confirmed for the role.",
+    "decline": "Application declined.",
+    "activate": "Project started. The team is confirmed.",
+    "complete": "Delivery recorded. Members can now see the outcome.",
+}
 
 oauth = OAuth(web)
 linkedin_timeout = (2, 4)
@@ -372,15 +382,19 @@ def whatsapp_member(key: str):
 
 def desk_page(status=200, **content):
     tools_enabled = os.environ.get("GMG_FLEX_TOOLS_ENABLED") == "1"
-    show_tools = content.get("authorized") and (tools_enabled or request.args.get("tools") == "preview" or content.get("tool"))
-    if show_tools:
-        labels = tool_labels
+    projects_enabled = os.getenv("GMG_FLEX_PROJECTS_ENABLED") == "1"
+    tool = content.get("tool")
+    standard_tools = tools_enabled or request.args.get("tools") == "preview" or (tool and tool != "projects")
+    if content.get("authorized") and (standard_tools or projects_enabled):
+        labels = dict(tool_labels) if standard_tools else {}
         if (os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1" or request.args.get("people") == "preview"
                 or content.get("tool") == "people"):
-            labels = {"people": "By expertise", **tool_labels}
+            labels = {"people": "By expertise", **labels}
             content["people_route"] = people_route
+        if projects_enabled:
+            labels["projects"] = "Projects & Requests"
         content.update(tool_labels=labels, tools_script=tools_script,
-                       search_route=desk_route if tools_enabled else f"{desk_route}?tools=preview")
+                       search_route=f"{desk_route}?tools=preview" if standard_tools and not tools_enabled else desk_route)
     response = make_response(render_template("desk.html", style=desk_css, landing=landing_origin,
                                              start=desk_start, classic_enabled=classic_enabled, **content), status)
     response.headers["Content-Security-Policy"] = (
@@ -523,6 +537,81 @@ def desk_tool(tool):
         if not details.get("authorized"):
             return desk_page(status=503, unavailable=True)
         return desk_page(status=503, **details, tool_error=f"{title} is temporarily unavailable. Try again shortly.")
+
+
+@web.route(projects_route, defaults={"project_id": None}, methods=["GET", "POST"])
+@web.route(projects_route + "/<project_id>", methods=["GET", "POST"])
+def desk_projects(project_id):
+    if os.getenv("GMG_FLEX_PROJECTS_ENABLED") != "1":
+        abort(404)
+    if request.method == "POST" and request.headers.get("Origin") != origin:
+        abort(403)
+    identity = desk_identity(cipher, current_desk_cookie())
+    if not identity:
+        return desk_page(status=401, sign_in=True)
+
+    from projects import (ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
+                          create_project, get_project, list_projects, update_project)
+
+    try:
+        member = member_key(identity)
+    except (AzureError, OSError, TypeError, ValueError, KeyError) as error:
+        web.logger.warning("GMG Flex Projects membership unavailable (%s)", type(error).__name__)
+        return desk_page(status=503, unavailable=True)
+    if not member:
+        return desk_page(status=403, denied=True)
+    stewards = os.getenv("GMG_FLEX_PROJECTS_STEWARDS", "").split(",")
+    steward = member in {value.strip() for value in stewards if value.strip()}
+    details = {"authorized": True, "tool": "projects", "project_steward": steward}
+    try:
+        if project_id is not None:
+            details["project"] = get_project(project_id, member, steward)
+            if details["project"] is None:
+                return desk_page(status=404, **details, tool_error="This project is unavailable.")
+        elif request.method == "GET" or steward:
+            details["projects"] = list_projects(member, steward)
+
+        if request.method == "GET":
+            return desk_page(**details, tool_notice=project_notices.get(request.args.get("updated")))
+
+        request.max_content_length = 24_000
+        form = request.form
+        action = form.get("action", "")
+        if project_id is None:
+            if action != "create":
+                abort(400)
+            if not steward:
+                abort(403)
+            roles = []
+            for index in range(1, 5):
+                title = form.get(f"role_title_{index}", "").strip()
+                if title:
+                    try:
+                        capacity = int(form.get(f"role_capacity_{index}", ""))
+                    except ValueError:
+                        raise ProjectError("Enter a whole number of volunteers for each role.") from None
+                    roles.append((title, capacity))
+            project_id = create_project(member, steward, form.get("title", ""), form.get("brief", ""),
+                                        form.get("deliverable", ""), form.get("deadline", ""), roles)
+        else:
+            if action not in project_notices or action == "create":
+                abort(400)
+            name = identity.get("name")
+            update_project(project_id, member, name if isinstance(name, str) and name.strip() else "GMG member",
+                           steward, action, form)
+        return redirect(url_for("desk_projects", project_id=project_id, updated=action), 303)
+    except ProjectForbidden as error:
+        return desk_page(status=403, **details, tool_error=str(error))
+    except ProjectNotFound:
+        details.pop("project", None)
+        return desk_page(status=404, **details, tool_error="This project is unavailable.")
+    except ProjectConflict as error:
+        return desk_page(status=409, **details, tool_error=str(error), project_form=request.form)
+    except ProjectError as error:
+        return desk_page(status=422, **details, tool_error=str(error), project_form=request.form)
+    except (AzureError, OSError, TypeError, ValueError, KeyError) as error:
+        web.logger.warning("GMG Flex Projects unavailable (%s)", type(error).__name__)
+        return desk_page(status=503, **details, tool_error="Projects & Requests is temporarily unavailable. Try again shortly.")
 
 
 @web.post("/api/desk/logout")

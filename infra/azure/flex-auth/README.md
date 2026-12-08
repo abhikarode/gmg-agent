@@ -53,3 +53,15 @@ Verify the active deployment in Azure and check LinkedIn sign-in for an approved
 For local verification, install the Flex requirements, run `python3 -m unittest discover -s infra/azure/flex-auth -p test_desk.py`, and install Playwright with `npm ci --prefix landing` and `npm exec --prefix landing -- playwright install chromium webkit`. Then run `node --test landing/tests/flex-sign-in.test.mjs` for the browser flow with synthetic LinkedIn and member accounts.
 
 The LinkedIn callback stages a two-minute ticket in private storage. The Desk redeems it from a same-origin form POST, checks that the browser still holds the original OAuth cookie, and deletes the ticket with its Blob ETag before issuing a new session cookie. The browser continues automatically with JavaScript enabled.
+
+## Enable the Bay Area CoE Projects pilot
+
+Projects & Requests is off by default. Confirm the candidate build includes all fixes from the active Desk release before deploying it. Create a private `gmgprojects` table in the existing GMG storage account and grant the Flex app’s system-assigned identity `Storage Table Data Contributor` scoped to that table. Keep the current scale settings.
+
+| Azure app setting | Projects configuration |
+| --- | --- |
+| `GMG_PROJECTS_TABLE_URL` | HTTPS Table service endpoint for the existing GMG storage account. |
+| `GMG_FLEX_PROJECTS_STEWARDS` | Comma-separated GMG member IDs authorized to publish projects. Resolve these privately from the current roster. A project’s publisher manages its team and records its delivery while they retain steward access. |
+| `GMG_FLEX_PROJECTS_ENABLED` | Set to `1` to show the tool to verified GMG members. Unset it to hide the tool and stop new writes while preserving the table. |
+
+For local storage, configure `GMG_PROJECTS_TABLE_CONNECTION_STRING` for a pre-created `gmgprojects` table in Azurite. Use synthetic project and member records. In Azure, verify that an approved coordinator can publish, a second approved member can volunteer, and the recorded outcome appears after completion. Check anonymous and unauthorized actions separately. There is no automated outreach or inference in this workflow.

@@ -125,6 +125,21 @@ class FlexDeskTest(unittest.TestCase):
                 self.assertEqual(self.post("/api/desk/full").status_code, 403)
             search.assert_not_called()
 
+    def test_projects_fail_closed_before_storage_is_opened(self):
+        path = "/api/desk/projects"
+        with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "0"}):
+            self.assertEqual(self.get(path).status_code, 404)
+        with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_PROJECTS_STEWARDS": "other-member"}), \
+                patch("projects.table_client") as storage:
+            self.assertEqual(self.get(path).status_code, 401)
+            self.assertEqual(self.post(path, {"action": "create"}, "https://external.example").status_code, 403)
+            self.callback()
+            with patch.object(flex, "lookup_member_key", return_value=None):
+                self.assertEqual(self.get(path).status_code, 403)
+            with patch.object(flex, "lookup_member_key", return_value="fixture-member"):
+                self.assertEqual(self.post(path, {"action": "create"}).status_code, 403)
+            storage.assert_not_called()
+
     def test_post_linkedin_401_reports_missing_or_unreadable_session(self):
         url = "/api/desk?from=linkedin"
         missing = self.get(url)

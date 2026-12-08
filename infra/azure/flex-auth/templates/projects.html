@@ -1,0 +1,244 @@
+{% set board_url = '/api/desk/projects' %}
+{% set stages = {'recruiting': 'Recruiting', 'active': 'In progress', 'completed': 'Delivered'} %}
+{% set application_states = {'pending': 'Awaiting review', 'accepted': 'Accepted', 'declined': 'Declined', 'withdrawn': 'Withdrawn', 'closed': 'Recruiting closed'} %}
+{% set draft = project_form or {} %}
+{% macro deadline_label(item) -%}
+  <time datetime="{{ item.deadline }}">{{ item.deadline_label or item.deadline }}</time>
+{%- endmacro %}
+{% macro feedback() -%}
+  {% if tool_error %}<p class="notice" role="alert">{{ tool_error }}</p>{% endif %}
+  {% if tool_notice %}<p class="notice" role="status">{{ tool_notice }}</p>{% endif %}
+{%- endmacro %}
+{% macro review_button(action, text, application, role, style) -%}
+  <form method="post" action="{{ board_url }}/{{ project.id }}" data-pending="Saving your decision…">
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="application_id" value="{{ application.id }}">
+    <button type="submit" class="{{ style }}" aria-label="{{ text }} {{ application.name }} for {{ role.title }}">{{ text }}</button>
+  </form>
+{%- endmacro %}
+
+{% if project %}
+  {% set project_url = board_url ~ '/' ~ project.id %}
+  <div class="projects-board">
+    <a class="project-back" href="{{ board_url }}" data-pending="Opening Projects &amp; Requests…"><span aria-hidden="true">←</span> Projects &amp; Requests</a>
+    <section class="search project-lead" aria-labelledby="project-title">
+      <div class="project-lead-main">
+        <p class="project-chapter">Bay Area CoE</p>
+        <h2 id="project-title" class="project-title">{{ project.title }}</h2>
+        <p class="project-text">{{ project.brief }}</p>
+      </div>
+      <div class="project-lead-status">
+        <span class="project-stage{% if project.status == 'recruiting' and project.recruiting_open %} project-stage-open{% endif %}">{{ 'Applications closed' if project.status == 'recruiting' and project.recruiting_open is sameas false else stages[project.status] }}</span>
+        {% if project.status == 'recruiting' %}
+        <p class="tool-source">{{ 'Closed after' if project.recruiting_open is sameas false else 'Apply by' }} {{ deadline_label(project) }} <span class="project-timezone">Pacific time</span></p>
+        {% endif %}
+      </div>
+    </section>
+    {{ feedback() }}
+
+    <div class="project-detail">
+      <div class="project-main-column">
+        <section class="search project-delivery" aria-labelledby="project-deliverable-title">
+          <h3 id="project-deliverable-title">What we’re building</h3>
+          <p class="project-text">{{ project.deliverable }}</p>
+          {% if project.status == 'completed' %}
+          <div class="project-delivered">
+            <h3>What the team delivered</h3>
+            <p class="project-text">{{ project.outcome }}</p>
+            {% if project.artifact_url %}<a class="project-artifact" href="{{ project.artifact_url }}" rel="noopener noreferrer" target="_blank">View project work <span aria-hidden="true">↗</span><span class="project-visually-hidden"> (opens in a new tab)</span></a>{% endif %}
+          </div>
+          {% endif %}
+        </section>
+
+        {% if project.can_manage %}
+        <section class="search project-workflow" aria-labelledby="project-manage-title">
+          <h3 id="project-manage-title">Manage project</h3>
+          {% if project.status == 'recruiting' %}
+            {% if project.can_activate %}
+            <p>Start the project once your team is ready. This closes recruiting and any pending requests.</p>
+            <form method="post" action="{{ project_url }}" data-pending="Starting the project…">
+              <input type="hidden" name="action" value="activate">
+              <button class="action" type="submit">Start project</button>
+            </form>
+            {% else %}
+            <p>Accept at least one volunteer to start the project.</p>
+            {% endif %}
+          {% elif project.status == 'active' %}
+            <form method="post" action="{{ project_url }}" data-pending="Sharing what the team delivered…">
+              <input type="hidden" name="action" value="complete">
+              <label for="project-outcome">What did the team deliver?</label>
+              <textarea id="project-outcome" name="outcome" rows="4" maxlength="650" required>{{ draft.get('outcome', '') }}</textarea>
+              <label for="project-artifact-url">Link to the work <span class="tool-source">optional</span></label>
+              <input id="project-artifact-url" name="artifact_url" type="url" placeholder="https://…" maxlength="500" value="{{ draft.get('artifact_url', '') }}">
+              <button class="action" type="submit">Publish outcome</button>
+            </form>
+          {% else %}
+            <p>The outcome is visible to GMG members.</p>
+          {% endif %}
+        </section>
+        {% endif %}
+      </div>
+
+      <section class="search project-volunteer" aria-labelledby="project-roles-title">
+        <h3 id="project-roles-title">Volunteer roles</h3>
+        {% if project.my_application %}
+        {% set own_role = project.roles|selectattr('id', 'equalto', project.my_application.role_id)|first %}
+        <div class="project-own-request">
+          <p><strong>Your request{% if own_role %} · {{ own_role.title }}{% endif %}</strong></p>
+          <p>{{ application_states[project.my_application.status] }}</p>
+          {% if project.can_withdraw %}
+          <form method="post" action="{{ project_url }}" data-pending="Withdrawing your request…">
+            <input type="hidden" name="action" value="withdraw">
+            <button class="quiet" type="submit">Withdraw request</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% set vacancies = (project.roles|sum(attribute='capacity')) - (project.roles|sum(attribute='filled')) %}
+        {% if project.can_apply and vacancies > 0 %}
+        <form method="post" action="{{ project_url }}" data-pending="Sending your volunteer request…">
+          <input type="hidden" name="action" value="apply">
+          <fieldset class="project-choices">
+            <legend>Choose one role</legend>
+            <ul class="project-role-list">
+              {% for role in project.roles %}
+                {% if role.filled < role.capacity %}
+                <li>
+                  <label class="project-role-option"><input type="radio" name="role_id" value="{{ role.id }}" required{% if role.id == draft.get('role_id') %} checked{% endif %}><strong>{{ role.title }}</strong><span class="project-role-count">{{ role.filled }} of {{ role.capacity }} filled</span></label>
+                </li>
+                {% else %}
+                <li class="project-role-static"><strong>{{ role.title }}</strong><span class="project-role-count">Full</span></li>
+                {% endif %}
+              {% endfor %}
+            </ul>
+          </fieldset>
+          <label for="project-volunteer-note">Note to the coordinator <span class="tool-source">optional</span></label>
+          <textarea id="project-volunteer-note" name="note" rows="3" maxlength="240">{{ draft.get('note', '') }}</textarea>
+          <button type="submit" class="action">Request to volunteer</button>
+        </form>
+        {% else %}
+        <ul class="project-role-list">
+          {% for role in project.roles %}
+          <li class="project-role-static"><strong>{{ role.title }}</strong><span class="project-role-count">{{ role.filled }} of {{ role.capacity }} filled</span></li>
+          {% endfor %}
+        </ul>
+        {% if project.status == 'recruiting' and project.recruiting_open and vacancies <= 0 %}<p class="tool-source">All roles are filled.</p>{% endif %}
+        {% endif %}
+      </section>
+    </div>
+
+    {% if project.can_manage %}
+    <section class="search project-review" aria-labelledby="project-review-title">
+      <h3 id="project-review-title">Volunteer requests</h3>
+      {% if project.applications %}
+      <ul class="project-review-list">
+        {% for application in project.applications %}
+        {% set applied_role = project.roles|selectattr('id', 'equalto', application.role_id)|first %}
+        <li>
+          <div class="project-review-description">
+            <h4>{{ application.name }}</h4>
+            <p class="tool-source">{% if applied_role %}{{ applied_role.title }} · {% endif %}{{ application_states[application.status] }}</p>
+            {% if application.note %}<p class="project-text">{{ application.note }}</p>{% endif %}
+          </div>
+          {% if application.status == 'pending' and project.status == 'recruiting' and applied_role %}
+          <div class="project-review-actions">
+            {% if applied_role.filled < applied_role.capacity %}
+              {{ review_button('accept', 'Accept', application, applied_role, 'action') }}
+            {% endif %}
+            {{ review_button('decline', 'Decline', application, applied_role, 'quiet') }}
+          </div>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="tool-source">No requests yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+{% else %}
+  <div class="projects-board">
+    <section class="search project-lead" aria-labelledby="project-board-title">
+      <div class="project-lead-main">
+        <p class="project-chapter">Bay Area CoE</p>
+        <h2 id="project-board-title" class="project-title">Projects &amp; Requests</h2>
+        <p class="project-text">Volunteer for a role on a Bay Area project and see what members deliver together.</p>
+      </div>
+      {% if project_steward %}<a class="action project-new" href="#publish-project">Publish a project</a>{% endif %}
+    </section>
+    {{ feedback() }}
+
+    {% if projects %}
+      {% for status, title in [('recruiting', 'Recruiting & review'), ('active', 'In progress'), ('completed', 'Delivered')] %}
+        {% set stage_projects = projects|selectattr('status', 'equalto', status)|list %}
+        {% if stage_projects %}
+        <section class="project-lane" aria-labelledby="project-lane-{{ status }}">
+          <h3 id="project-lane-{{ status }}">{{ title }}</h3>
+          <ul class="project-list">
+            {% for item in stage_projects %}
+              {% set seats = item.roles|sum(attribute='capacity') - item.roles|sum(attribute='filled') %}
+              <li class="project-card">
+                <article aria-labelledby="project-card-{{ item.id }}">
+                  <h4 id="project-card-{{ item.id }}"><a href="{{ board_url }}/{{ item.id }}" data-pending="Opening project…">{{ item.title }}</a></h4>
+                  <p class="project-text">{{ item.brief }}</p>
+                  <p class="project-card-deliverable"><strong>Deliverable</strong> {{ item.deliverable }}</p>
+                  {% if status == 'recruiting' %}
+                  <p class="project-card-meta">
+                    {% if item.recruiting_open is sameas false %}
+                    <strong>Applications closed</strong><span>Closed after {{ deadline_label(item) }}</span>
+                    {% else %}
+                    <strong>{% if seats > 0 %}{{ seats }} place{{ 's' if seats != 1 }} available{% else %}Roles filled{% endif %}</strong><span>Apply by {{ deadline_label(item) }}</span>
+                    {% endif %}
+                  </p>
+                  {% endif %}
+                </article>
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+        {% endif %}
+      {% endfor %}
+    {% else %}
+    <p class="empty-state">No projects have been published for the Bay Area CoE yet.</p>
+    {% endif %}
+
+    {% if project_steward %}
+    <section class="search project-publish" id="publish-project" aria-labelledby="project-publish-title" tabindex="-1">
+      <h3 id="project-publish-title">Publish a project</h3>
+      <p>Describe the work and the roles you need. Publishing opens the project to volunteer requests.</p>
+      <form method="post" action="{{ board_url }}" data-pending="Publishing the project…">
+        <input type="hidden" name="action" value="create">
+        <label for="project-name">Project title</label>
+        <input id="project-name" name="title" maxlength="90" value="{{ draft.get('title', '') }}" required>
+        <label for="project-brief">What are you working on?</label>
+        <textarea id="project-brief" name="brief" rows="3" maxlength="700" required>{{ draft.get('brief', '') }}</textarea>
+        <label for="project-deliverable">What will the team deliver?</label>
+        <textarea id="project-deliverable" name="deliverable" rows="2" maxlength="300" required>{{ draft.get('deliverable', '') }}</textarea>
+        <label for="project-deadline">Apply by <span class="tool-source">Pacific time</span></label>
+        <input id="project-deadline" name="deadline" type="date" value="{{ draft.get('deadline', '') }}" required>
+        <fieldset class="project-publish-roles" aria-describedby="project-role-help">
+          <legend>Volunteer roles</legend>
+          <p id="project-role-help" class="tool-source">Enter the number of places for each role you add. A project can have up to 24 places in total.</p>
+          <div class="project-role-fields">
+            {% for number in range(1, 5) %}
+            <div class="project-role-field">
+              <div>
+                <label for="project-role-title-{{ number }}">Role {{ number }}{% if number > 1 %} <span class="tool-source">optional</span>{% endif %}</label>
+                <input id="project-role-title-{{ number }}" name="role_title_{{ number }}" maxlength="70" value="{{ draft.get('role_title_' ~ number, '') }}"{% if number == 1 %} required{% endif %}>
+              </div>
+              <div>
+                <label for="project-role-capacity-{{ number }}">Places <span class="project-visually-hidden">for role {{ number }}</span></label>
+                <input id="project-role-capacity-{{ number }}" name="role_capacity_{{ number }}" type="number" min="1" max="12" value="{{ draft.get('role_capacity_' ~ number, '1' if number == 1 else '') }}"{% if number == 1 %} required{% endif %}>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <button class="action" type="submit">Publish and open recruiting</button>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+{% endif %}

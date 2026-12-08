@@ -317,10 +317,161 @@ form[data-pending][aria-busy="true"] {
 .topic { display: block; margin: .27rem 0; font-size: .91rem; font-weight: 550; }
 .topic input { width: auto; min-height: 0; margin-right: .35rem; accent-color: var(--accent); }
 
+.projects-board { display: grid; gap: 1rem; overflow-wrap: anywhere; }
+.projects-board h3 { margin-bottom: .65rem; }
+.projects-board .notice, .projects-board .empty-state { margin: 0; }
+.project-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1.1rem 2rem;
+  padding-block: clamp(1.25rem, 3.3vw, 2rem);
+  border-inline-start: .3rem solid var(--accent);
+}
+.project-lead-main { flex: 1 1 25rem; min-width: 0; }
+.project-lead-status { flex: 0 0 auto; }
+.project-lead-status p { margin: .45rem 0 0; }
+.project-chapter { margin: 0 0 .6rem; color: var(--accent-strong); font-size: .875rem; font-weight: 750; }
+.project-title {
+  margin: 0 0 .6rem;
+  font: 500 clamp(1.95rem, 5vw, 3.2rem)/1.04 Georgia, serif;
+  letter-spacing: -.036em;
+  text-wrap: pretty;
+}
+.project-text { margin: 0; white-space: pre-line; }
+.project-lead .project-text { max-width: 64ch; color: var(--muted); }
+.project-stage { display: inline-block; padding: .15rem .65rem; border: 1px solid var(--line); border-radius: 100vw; font-size: .85rem; font-weight: 750; }
+.project-stage-open { color: var(--accent-strong); background: var(--soft); }
+.project-timezone { display: block; }
+.project-back { width: fit-content; padding: .45rem .25rem; font-weight: 680; }
+
+.project-lane { padding-block-start: .35rem; }
+.project-lane h3 {
+  display: flex;
+  gap: .75rem;
+  align-items: center;
+  margin-block-end: .8rem;
+  color: var(--accent-strong);
+}
+.project-lane h3::after { flex: 1; height: 1px; background: var(--line); content: ""; }
+.project-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  gap: .85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-card {
+  min-width: 0;
+  padding: clamp(.95rem, 2.5vw, 1.4rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.project-card article { display: flex; height: 100%; flex-direction: column; gap: .6rem; }
+.project-card h4 { margin: 0; font: 500 clamp(1.35rem, 3vw, 1.7rem)/1.15 Georgia, serif; letter-spacing: -.015em; }
+.project-card h4 a { color: var(--ink); text-decoration-color: var(--band-line); text-decoration-thickness: 1px; }
+.project-card h4 a:hover { color: var(--accent); }
+.project-card .project-text { color: var(--muted); }
+.project-card-deliverable { margin: .2rem 0 0; }
+.project-card-deliverable strong { display: block; color: var(--accent-strong); font-size: .85rem; }
+.project-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .25rem 1rem;
+  margin: auto 0 0;
+  padding-block-start: .6rem;
+  border-block-start: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .875rem;
+}
+.project-card-meta strong { color: var(--accent-strong); }
+
+.project-detail { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
+.project-main-column { display: grid; gap: 1rem; }
+.project-detail h3, .project-review h3, .project-publish h3 { font-size: clamp(1.15rem, 2.7vw, 1.32rem); }
+.project-delivered {
+  margin-block-start: 1.15rem;
+  padding: .9rem 1rem;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--soft);
+}
+.project-artifact { display: inline-flex; min-height: 2.75rem; align-items: center; gap: .25rem; margin-block-start: .25rem; font-weight: 730; }
+.project-own-request { margin: .75rem 0; padding: .65rem .85rem; border-inline-start: 2px solid var(--accent); background: var(--soft); }
+.project-own-request p { margin: 0; }
+.project-own-request form { margin-block-start: .5rem; }
+.project-choices, .project-publish-roles { min-width: 0; padding: 0; border: 0; margin: 0 0 .85rem; }
+.project-choices legend, .project-publish-roles legend { padding: 0; font-weight: 750; }
+.project-role-list { margin: 0; padding: 0; list-style: none; }
+.project-role-list li { border-block-end: 1px solid var(--line); }
+.project-role-static, .project-role-option {
+  display: flex;
+  align-items: center;
+  gap: .3rem .55rem;
+  min-height: 2.75rem;
+  margin: 0;
+  font-size: .95rem;
+}
+.project-role-static { padding: .48rem .35rem; }
+.project-role-option { padding: .48rem .35rem; cursor: pointer; }
+.project-role-option:hover, .project-role-option:has(input:checked) { background: var(--soft); }
+.project-role-option input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  margin: 0 .1rem 0 0;
+  accent-color: var(--accent);
+}
+.project-role-count { margin-inline-start: auto; color: var(--muted); font-size: .85rem; font-weight: 500; text-align: end; white-space: nowrap; }
+.project-workflow p, .project-publish > p { margin: 0 0 1rem; color: var(--muted); }
+.project-workflow input:not([type="hidden"]), .project-publish input:not([type="hidden"]) {
+  display: block;
+  width: 100%;
+  max-width: 28rem;
+  min-width: 0;
+  margin-block-end: .85rem;
+}
+.project-publish form { max-width: 48rem; }
+.project-publish input[type="date"] { max-width: 13rem; }
+.project-publish-roles { padding: .55rem .8rem 0; border: 1px solid var(--line); border-radius: var(--control); }
+.project-publish-roles legend { padding-inline: .35rem; }
+.project-publish-roles p { margin: 0 0 .65rem; }
+.project-role-fields { display: grid; max-width: 36rem; }
+.project-role-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.65rem, 6rem); gap: .7rem; }
+.project-review h4 { margin: 0; }
+.project-review-list { margin: 0; padding: 0; list-style: none; }
+.project-review-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .7rem 1rem;
+  padding: .7rem 0;
+  border-block-start: 1px solid var(--line);
+}
+.project-review-description { flex: 1 1 15rem; min-width: 0; }
+.project-review-description p { margin: .2rem 0 0; }
+.project-review-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.project-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 @media (max-width: 38rem) {
   .tool-nav { gap: .1rem .28rem; }
   .tool-nav a { padding-inline: .45rem; font-size: .88rem; }
   .people-composer:has(.examples:not([hidden])), .topic-groups { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+  .project-detail { grid-template-columns: minmax(0, 1fr); }
+  .project-timezone { display: inline; }
 }
 @media (max-width: 26rem) {
   .search-row > input { flex-basis: 100%; }
