@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 import azure.functions as func
 from cryptography import x509
@@ -27,6 +27,11 @@ sys.path[:0] = [str(project / "infra/azure/flex-auth"), str(project)]
 os.environ.update(
     GMG_FLEX_ORIGIN="https://gmg-fixture.azurewebsites.net",
     GMG_FLEX_CLASSIC_ENABLED="0",
+    GMG_FLEX_PROJECTS_ENABLED="1",
+    GMG_FLEX_PROJECTS_STEWARDS="fixture-steward",
+    GMG_FLEX_TOOLS_ENABLED="1",
+    GMG_FLEX_PEOPLE_ENABLED="1",
+    GMG_INFERENCE_PROVIDER="azure-openai",
     GMG_FLEX_SESSION_SECRET="synthetic-desk-secret",
     GMG_FLEX_BROKER_SECRET="synthetic-broker",
     GMG_FLEX_ROSTER_SECRET="synthetic-roster",
@@ -35,14 +40,21 @@ os.environ.update(
 )
 
 import function_app as flex
+import member_desk
+import projects
 from membership import roster_lookup_key
+from people_match import MatchResponse
 from relay_fixture import RelayFixture
+sys.path.insert(0, str(project / "tests"))
+from test_projects import FakeTable
 
 handler = flex.app.get_functions()[0].get_user_function()
 linkedin = flex.oauth.linkedin
 signing_key = RSAKey.generate_key(auto_kid=True)
 member_email = "member@example.test"
-roster_key = roster_lookup_key(member_email, flex.roster_secret)
+steward_email = "steward@example.test"
+members = {roster_lookup_key(member_email, flex.roster_secret): "fixture-member",
+           roster_lookup_key(steward_email, flex.roster_secret): "fixture-steward"}
 landing = project / "landing"
 landing_html = (landing / "index.html").read_text(encoding="utf-8")
 landing_assets = {
@@ -56,18 +68,36 @@ landing_assets = {
 def provider_response(request, **kwargs):
     if request.url == linkedin.server_metadata["jwks_uri"]:
         payload = {"keys": [signing_key.as_dict()]}
+    elif request.url == linkedin.server_metadata["userinfo_endpoint"]:
+        code = request.headers.get("Authorization", "").removeprefix("Bearer synthetic-")
+        payload = {"sub": member_email}
+        if code == "project-volunteer":
+            payload["picture"] = "https://media.licdn.com/dms/image/fixture-volunteer"
+        elif code == "unsafe-picture":
+            payload.update(sub="another-subject", picture="https://media.licdn.com/dms/image/wrong-account")
     else:
         assert request.url == linkedin.access_token_url
         code = parse_qs(request.body)["code"][0]
         if code == "timeout":
             raise Timeout
-        email = "unmatched@example.test" if code == "unmatched" else member_email
-        token = jwt.encode({"alg": "RS256", "kid": signing_key.kid}, {
+        email = {"unmatched": "unmatched@example.test", "project-steward": steward_email}.get(code, member_email)
+        claims = {
             "iss": linkedin.server_metadata["issuer"], "aud": linkedin.client_id,
-            "sub": "synthetic-subject", "iat": int(time()), "exp": int(time()) + 120,
+            "sub": email, "iat": int(time()), "exp": int(time()) + 120,
             "email": email, "email_verified": True,
-        }, signing_key)
-        payload = {"access_token": "synthetic", "token_type": "Bearer", "id_token": token}
+        }
+        if code in {"project-steward", "project-volunteer"}:
+            claims["name"] = "Fixture Coordinator" if email == steward_email else "Fixture Volunteer"
+        if code in {"approved", "unmatched"}:
+            claims.update(name="Maya <QA> & Patil", picture="https://media.licdn-ei.com/dms/image/fixture-picture")
+        if code == "azure-cookie-encoding":
+            claims.update(sub="fixture-01", name="Maya Susare")
+        if code == "unsafe-picture":
+            claims.update(name="Fixture No Photo", picture="https://media.licdn.com.example.test/dms/image/unsafe")
+        if code == "unavailable-picture":
+            claims.update(name="Fixture No Photo", picture="https://media.licdn.com/dms/image/unavailable-photo")
+        token = jwt.encode({"alg": "RS256", "kid": signing_key.kid}, claims, signing_key)
+        payload = {"access_token": f"synthetic-{code}", "token_type": "Bearer", "id_token": token}
     response = Response()
     response.status_code = 200
     response.headers["Content-Type"] = "application/json"
@@ -96,6 +126,17 @@ def route(request):
     result = WsgiResponse(response.get_body(), response.status_code, headers=response.headers.items())
     if request.path == "/api/callback/linkedin" and request.args.get("code") == "stale-cookie":
         result.headers.remove("Set-Cookie")
+    if (request.path == flex.desk_complete_route and result.status_code == 303
+            and request.cookies.get("fixture-ignore-redirect-cookie") == "1"):
+        result.headers.remove("Set-Cookie")
+    if request.path == flex.desk_complete_route and request.cookies.get("fixture-azure-cookie-encoding") == "1":
+        # Azure Functions reconstructs the worker's cookie through ASP.NET Response.Cookies.Append.
+        cookies = result.headers.getlist("Set-Cookie")
+        result.headers.remove("Set-Cookie")
+        for header in cookies:
+            pair, _, flags = header.partition(";")
+            name, _, value = pair.partition("=")
+            result.headers.add("Set-Cookie", f"{name}={quote(value, safe='')};{flags}")
     return result
 
 
@@ -128,7 +169,20 @@ if __name__ == "__main__":
         linkedin.authorize_url = f"https://localhost:{server.server_port}/oidc/authorize"
         print(server.server_port, flush=True)
         with patch("requests.sessions.Session.send", side_effect=provider_response), \
-                patch.object(flex, "lookup_member_key", side_effect=lambda key, _: "fixture-member" if key == roster_key else None), \
+                patch.object(flex, "lookup_member_key", side_effect=lambda key, _: members.get(key)), \
                 patch.object(flex, "desk_relay_blob", RelayFixture().blob), \
-                patch.object(flex, "exact_members", return_value=[]):
+                patch.object(projects, "table_client", return_value=FakeTable()), \
+                patch.object(member_desk, "published_version", return_value="browser-fixture"), \
+                patch.object(member_desk, "published_snapshot", return_value={"users": [
+                    {"name": "Anil Kadlag"},
+                    {"name": "Anil Kadlag Patil"},
+                    {"name": "Arun Kadlag"},
+                    {"name": "Anil Karan"},
+                    {"name": "Synthetic Network Contact", "profile_url_linkedin": "https://www.linkedin.com/in/synthetic-contact/",
+                     "_gmg_linkedin_work": {"company": "Amazon Web Services", "designation": "Architect"},
+                     "_gmg_connection_source": "Connections export"},
+                ]}), \
+                patch("desk_tools.find_people", side_effect=lambda need, place: (
+                    MatchResponse(members=[], place=place, ranking="directory", model=""), "directory"
+                )):
             server.serve_forever()

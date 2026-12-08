@@ -161,7 +161,7 @@ class PeopleIndex:
                 evidence.setdefault(topic, "Member-reported expertise")
             exported = work_display(member.get("_gmg_linkedin_work") or {})
             if exported:
-                evidence.setdefault(exported, "LinkedIn export")
+                evidence.setdefault(exported, member.get("_gmg_connection_source") or "LinkedIn export")
             profile_summary = public_work_text(member.get("_gmg_linkedin_profile_summary"))
             if profile_summary:
                 evidence.setdefault(profile_summary, "LinkedIn profile")
@@ -266,7 +266,7 @@ def _result(candidate: Candidate, detail: Evidence) -> MemberMatch:
     if profile_summary:
         summary_source = "LinkedIn profile"
     elif export_summary:
-        summary_source = "LinkedIn export"
+        summary_source = member.get("_gmg_connection_source") or "LinkedIn export"
     elif summary == bio.get("text"):
         summary_source = bio.get("source")
     else:

@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 import re
+from binascii import Error as Base64Error
 from datetime import timedelta
 from functools import lru_cache
 from hmac import compare_digest
 from pathlib import Path
-from secrets import token_urlsafe
+from secrets import token_hex, token_urlsafe
 from time import time
+from urllib.parse import urlsplit
 
 import azure.functions as func
 from authlib.integrations.base_client import OAuthError
@@ -20,13 +22,17 @@ from authlib.integrations.requests_client import OAuth2Session
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceModifiedError, ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
+from cryptography.fernet import InvalidToken
 from flask import Flask, Response, abort, g, jsonify, make_response, redirect, render_template, request, session, url_for
+from itsdangerous import BadData, URLSafeTimedSerializer
 from joserfc.errors import JoseError
 from requests.exceptions import RequestException
 
 from azure_storage import runtime_identity, storage_endpoint
 from directory_snapshot import pin_generation
-from member_desk import DESK_COOKIE, DESK_SESSION_AGE, PREVIOUS_DESK_COOKIE, desk_cipher, desk_identity, exact_members
+from member_desk import (
+    DESK_COOKIE, DESK_SESSION_AGE, PREVIOUS_DESK_COOKIE, desk_cipher, desk_cookie_token, desk_identity, find_members,
+)
 from membership import expertise_key, lookup_member_key, normalize_email, roster_lookup_key
 from whatsapp_pilot import MAX_WEBHOOK_BYTES, Pilot, configured_pilot, handle_inbound, valid_signature
 
@@ -73,6 +79,10 @@ desk_route = "/api/desk"
 linkedin_desk_route = f"{desk_route}?from=linkedin&session=v2"
 desk_complete_route = "/api/desk/complete"
 relay_lifetime = 120
+desk_trace_lifetime = 600
+desk_trace_reference = re.compile(r"[0-9a-f]{24}")
+desk_trace_signer = URLSafeTimedSerializer(web.config["SECRET_KEY"], salt="gmg-desk-trace-v1",
+                                          signer_kwargs={"digest_method": hashlib.sha256})
 landing_origin = "https://green-river-01309971e.5.azurestaticapps.net"
 cipher = desk_cipher(web.config["SECRET_KEY"])
 desk_css = (Path(__file__).parent / "desk.css").read_text(encoding="utf-8")
@@ -81,6 +91,17 @@ tools_script = (Path(__file__).parent / "desk-tools.js").read_text(encoding="utf
 tools_script_hash = base64.b64encode(hashlib.sha256(tools_script.encode()).digest()).decode()
 tool_labels = {"ask": "Ask GMG", "opportunities": "Opportunities", "expertise": "My expertise"}
 people_route = "/api/desk/people"
+linkedin_image_hosts = ("media.licdn.com", "media.licdn-ei.com")
+projects_route = "/api/desk/projects"
+project_notices = {
+    "create": "Project published. Members can now volunteer.",
+    "apply": "Application sent. You can track its status here.",
+    "withdraw": "Application withdrawn.",
+    "accept": "Volunteer confirmed for the role.",
+    "decline": "Application declined.",
+    "activate": "Project started. The team is confirmed.",
+    "complete": "Delivery recorded. Members can now see the outcome.",
+}
 
 oauth = OAuth(web)
 linkedin_timeout = (2, 4)
@@ -110,6 +131,66 @@ def relay_blob(code):
 
 def desk_relay_blob(code):
     return relay_storage().get_blob_client("relay/desk/" + hashlib.sha256(code.encode()).hexdigest())
+
+
+def desk_trace_open():
+    until = os.getenv("GMG_FLEX_DESK_TRACE_UNTIL", "")
+    return len(until) == 10 and until.isascii() and until.isdecimal() and time() < int(until)
+
+
+def write_desk_trace(reference, phase, outcome):
+    # The private relay container already expires objects under relay/.
+    # The record contains only a fixed outcome and a server timestamp.
+    try:
+        blob = relay_storage().get_blob_client(f"relay/desk-trace/{reference}/{phase}.json")
+        blob.upload_blob(json.dumps({"outcome": outcome, "at": int(time())}).encode(),
+                         overwrite=False, timeout=2, connection_timeout=2, read_timeout=2)
+        return True
+    except (AzureError, OSError):
+        return False
+
+
+def trace_desk_validation(cookie, identity):
+    marker = request.args.get("trace", "")
+    if not marker or len(marker) > 160 or not desk_trace_open():
+        return None
+    try:
+        reference = desk_trace_signer.loads(marker, max_age=desk_trace_lifetime)
+    except BadData:
+        return None
+    if not isinstance(reference, str) or not desk_trace_reference.fullmatch(reference):
+        return None
+    if identity:
+        outcome = "accepted"
+    elif len(request.cookies.getlist(DESK_COOKIE)) > 1:
+        outcome = "multiple_cookies"
+    elif not cookie:
+        outcome = "missing"
+    elif len(cookie) > 4096:
+        outcome = "oversized"
+    else:
+        token = desk_cookie_token(cookie)
+        try:
+            raw = base64.b64decode(token, altchars=b"-_", validate=True) if token else b""
+        except (Base64Error, ValueError):
+            raw = b""
+        if len(raw) < 73 or raw[0] != 0x80:
+            outcome = "invalid_format"
+        else:
+            try:
+                issued_at = cipher.extract_timestamp(token)
+            except InvalidToken:
+                outcome = "invalid_signature"
+            else:
+                now = int(time())
+                if issued_at + DESK_SESSION_AGE < now:
+                    outcome = "expired"
+                elif issued_at > now:
+                    outcome = "future_timestamp"
+                else:
+                    outcome = "invalid_payload"
+    write_desk_trace(reference, "validation", outcome)
+    return reference
 
 
 def oauth_cookie_binding():
@@ -206,12 +287,15 @@ def handoff_script():
 
 @web.get("/api/start")
 def start():
-    ticket = request.args.get("whatsapp")
+    ticket = (request.args.get("whatsapp")
+              if os.getenv("GMG_WHATSAPP_LINKED_ANSWERS_ENABLED") == "1" else None)
     use_desk = ticket is not None or not classic_enabled or request.args.get("desk") == "flex"
     session.clear()
     session.permanent = True
     session["starting"] = True
     session["desk"] = use_desk
+    if use_desk and request.args.get("trace") == "1" and desk_trace_open():
+        session["desk_trace"] = True
     try:
         if ticket is not None:
             from whatsapp_desk import link_store, linked_answers_enabled
@@ -231,18 +315,53 @@ def start():
         return sign_in_error(503, use_desk)
 
 
-def verified_email(claims, token):
-    if claims.get("email_verified") is True:
-        if email := normalize_email(claims.get("email")):
-            return email
+def linkedin_userinfo(claims, token, **options):
     if token.get("access_token"):
         try:
-            details = oauth.linkedin.userinfo(token=token)
-            if details.get("sub") == claims["sub"] and details.get("email_verified") is True:
-                return normalize_email(details.get("email")) or None
+            details = oauth.linkedin.userinfo(token=token, **options)
+            if details.get("sub") == claims["sub"]:
+                return details
         except (OAuthError, ValueError):
             pass
+    return {}
+
+
+def verified_profile(claims, token):
+    if claims.get("email_verified") is True:
+        if email := normalize_email(claims.get("email")):
+            return email, None
+    details = linkedin_userinfo(claims, token)
+    email = normalize_email(details.get("email")) if details.get("email_verified") is True else None
+    return email or None, details
+
+
+def linkedin_avatar(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 768 or not value.isascii():
+        return None
+    if not value.isprintable() or " " in value or "\\" in value:
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if parsed.scheme == "https" and parsed.netloc in linkedin_image_hosts and parsed.path.startswith("/dms/") and not parsed.fragment:
+        return value
     return None
+
+
+def desk_profile(identity, claims, token, details):
+    picture = linkedin_avatar(claims.get("picture"))
+    if not picture and details is None:
+        try:
+            details = linkedin_userinfo(claims, token, timeout=(1, 1.5))
+        except RequestException:
+            details = {}
+    if details and not identity["name"] and isinstance(details.get("name"), str):
+        identity["name"] = details["name"][:200]
+    if picture := picture or linkedin_avatar((details or {}).get("picture")):
+        identity["picture"] = picture
+        if len(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()) > 2600:
+            identity.pop("picture")
 
 
 @web.get("/api/callback/linkedin")
@@ -258,7 +377,7 @@ def callback():
         if not isinstance(sub, str) or not 1 <= len(sub) <= 200 or claims.get("nonce") is not None:
             return sign_in_error(401, use_desk)
         name = claims.get("name")
-        email = verified_email(claims, token)
+        email, details = verified_profile(claims, token)
         identity = {
             "sub": sub, "name": name[:200] if isinstance(name, str) else None,
             "rosterKey": roster_lookup_key(email, roster_secret),
@@ -273,9 +392,12 @@ def callback():
             binding = oauth_cookie_binding()
             if not binding:
                 return sign_in_error(401, True, expired=True)
+            desk_profile(identity, claims, token, details)
             code = token_urlsafe(32)
             ticket = {"identity": identity, "binding": binding, "expires": int(time()) + relay_lifetime}
-            desk_relay_blob(code).upload_blob(json.dumps(ticket).encode(), overwrite=False)
+            if session.get("desk_trace") is True:
+                ticket["trace"] = True
+            desk_relay_blob(code).upload_blob(json.dumps(ticket, ensure_ascii=False).encode(), overwrite=False)
             response = handoff_form(desk_complete_route, "'self'", code)
             keep_oauth_cookie = True
             return response
@@ -330,6 +452,32 @@ def handoff_form(action, form_source, code):
     return response
 
 
+def desk_session_delivery(identity, *, trace=False):
+    # Deliver the cookie on a document response before navigating. A stale
+    # browser cookie otherwise survives when a redirect's Set-Cookie is dropped.
+    script = "window.location.replace(document.getElementById('continue-desk').href);"
+    script_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    # Keep the wire value URL-safe even when the HTTP host reserializes it.
+    encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()
+    cookie = cipher.encrypt(encoded).decode().rstrip("=")
+    desk_url = linkedin_desk_route
+    if trace and desk_trace_open():
+        reference = token_hex(12)
+        if write_desk_trace(reference, "issuance", "issued"):
+            desk_url += f"&trace={desk_trace_signer.dumps(reference)}"
+    response = make_response(f'''<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1"><title>Opening the GMG Community Desk</title>
+    <main><p role="status">Opening the Community Desk…</p>
+    <a id="continue-desk" href="{desk_url}">Open the Community Desk</a></main>
+    <script>{script}</script></html>''')
+    response.headers["Content-Security-Policy"] = (
+        f"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'sha256-{script_hash}'"
+    )
+    response.set_cookie(DESK_COOKIE, cookie,
+                        max_age=DESK_SESSION_AGE, secure=True, httponly=True, samesite="Lax", path="/")
+    return response
+
+
 @web.post(desk_complete_route)
 def desk_complete():
     if request.headers.get("Origin") != origin:
@@ -351,10 +499,7 @@ def desk_complete():
         blob.delete_blob(etag=data.properties.etag, match_condition=MatchConditions.IfNotModified)
         if not member_key(identity):
             return desk_page(status=403, denied=True)
-        response = redirect(linkedin_desk_route, 303)
-        response.set_cookie(DESK_COOKIE, cipher.encrypt(json.dumps(identity).encode()).decode(),
-                            max_age=DESK_SESSION_AGE, secure=True, httponly=True, samesite="Lax", path="/")
-        return response
+        return desk_session_delivery(identity, trace=ticket.get("trace") is True)
     except (ResourceNotFoundError, ResourceModifiedError, KeyError, TypeError, ValueError):
         return sign_in_error(401, True, expired=True)
     except (AzureError, OSError):
@@ -370,22 +515,39 @@ def whatsapp_member(key: str):
     return member_key({"rosterKey": key})
 
 
-def desk_page(status=200, **content):
+def desk_page(status=200, *, identity=None, **content):
+    if content.get("authorized") and identity:
+        name = identity.get("name")
+        if isinstance(name, str):
+            content["account_name"] = " ".join(name.split())[:200]
+        name_parts = content.get("account_name", "").split()
+        if name_parts:
+            last_initial = name_parts[-1][0] if len(name_parts) > 1 else ""
+            content["account_initials"] = (name_parts[0][0] + last_initial).upper()
+        content["account_photo"] = linkedin_avatar(identity.get("picture"))
+        if content["account_photo"]:
+            content["tools_script"] = tools_script
     tools_enabled = os.environ.get("GMG_FLEX_TOOLS_ENABLED") == "1"
-    show_tools = content.get("authorized") and (tools_enabled or request.args.get("tools") == "preview" or content.get("tool"))
-    if show_tools:
-        labels = tool_labels
+    projects_enabled = os.getenv("GMG_FLEX_PROJECTS_ENABLED") == "1"
+    tool = content.get("tool")
+    standard_tools = tools_enabled or request.args.get("tools") == "preview" or (tool and tool != "projects")
+    if content.get("authorized") and (standard_tools or projects_enabled):
+        labels = dict(tool_labels) if standard_tools else {}
         if (os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1" or request.args.get("people") == "preview"
                 or content.get("tool") == "people"):
-            labels = {"people": "By expertise", **tool_labels}
+            labels = {"people": "By expertise", **labels}
             content["people_route"] = people_route
+        if projects_enabled:
+            labels["projects"] = "Projects & Requests"
         content.update(tool_labels=labels, tools_script=tools_script,
-                       search_route=desk_route if tools_enabled else f"{desk_route}?tools=preview")
+                       search_route=f"{desk_route}?tools=preview" if standard_tools and not tools_enabled else desk_route)
     response = make_response(render_template("desk.html", style=desk_css, landing=landing_origin,
                                              start=desk_start, classic_enabled=classic_enabled, **content), status)
     response.headers["Content-Security-Policy"] = (
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
-        f"style-src 'sha256-{desk_style_hash}'; img-src {landing_origin}; script-src 'sha256-{tools_script_hash}'"
+        f"style-src 'sha256-{desk_style_hash}'; img-src {landing_origin} "
+        + " ".join(f"https://{host}" for host in linkedin_image_hosts)
+        + f"; script-src 'sha256-{tools_script_hash}'"
     )
     response.headers["Referrer-Policy"] = "origin"
     return response
@@ -408,10 +570,12 @@ def desk():
     completing_login = after_linkedin and request.args.get("session") == "v2"
     desk_cookie = request.cookies.get(DESK_COOKIE) if completing_login else current_desk_cookie()
     identity = desk_identity(cipher, desk_cookie)
+    trace_reference = trace_desk_validation(desk_cookie, identity) if completing_login else None
     if not identity:
         if after_linkedin:
             return desk_page(status=401, sign_in_error="GMG couldn’t open your session after sign-in. Try again in this browser tab.",
-                             sign_in_code="GMG-S2" if desk_cookie else "GMG-S1", retry=desk_start)
+                             sign_in_code="GMG-S2" if desk_cookie else "GMG-S1", retry=desk_start,
+                             sign_in_reference=trace_reference)
         return desk_page(status=401, sign_in=True)
     try:
         if not member_key(identity):
@@ -420,10 +584,10 @@ def desk():
             session.clear()
         query = request.form.get("name", "").strip()
         if len(query) > 100:
-            return desk_page(status=400, authorized=True, invalid_query=True)
-        return desk_page(authorized=True, query=query, matches=exact_members(query))
+            return desk_page(status=400, authorized=True, identity=identity, invalid_query=True)
+        return desk_page(authorized=True, identity=identity, query=query, matches=find_members(query))
     except (AzureError, OSError, TypeError, ValueError):
-        return desk_page(status=503, authorized=True, unavailable=True)
+        return desk_page(status=503, authorized=True, identity=identity, unavailable=True)
 
 
 @web.post("/api/desk/full")
@@ -440,7 +604,7 @@ def full_desk():
         clear_desk_cookie(response)
         return response
     except (AzureError, OSError, TypeError, ValueError):
-        return desk_page(status=503, authorized=True, unavailable=True)
+        return desk_page(status=503, authorized=True, identity=identity, unavailable=True)
 
 
 @web.route("/api/desk/<any(ask,opportunities,expertise,people):tool>", methods=["GET", "POST"])
@@ -458,7 +622,7 @@ def desk_tool(tool):
             return desk_page(status=403, denied=True)
         from hosted_inference import MODEL_LABEL
 
-        details["authorized"] = True
+        details.update(authorized=True, identity=identity)
         posting = request.method == "POST"
         request.max_content_length = 24_000
         if tool == "people":
@@ -523,6 +687,81 @@ def desk_tool(tool):
         if not details.get("authorized"):
             return desk_page(status=503, unavailable=True)
         return desk_page(status=503, **details, tool_error=f"{title} is temporarily unavailable. Try again shortly.")
+
+
+@web.route(projects_route, defaults={"project_id": None}, methods=["GET", "POST"])
+@web.route(projects_route + "/<project_id>", methods=["GET", "POST"])
+def desk_projects(project_id):
+    if os.getenv("GMG_FLEX_PROJECTS_ENABLED") != "1":
+        abort(404)
+    if request.method == "POST" and request.headers.get("Origin") != origin:
+        abort(403)
+    identity = desk_identity(cipher, current_desk_cookie())
+    if not identity:
+        return desk_page(status=401, sign_in=True)
+
+    from projects import (ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
+                          create_project, get_project, list_projects, update_project)
+
+    try:
+        member = member_key(identity)
+    except (AzureError, OSError, TypeError, ValueError, KeyError) as error:
+        web.logger.warning("GMG Flex Projects membership unavailable (%s)", type(error).__name__)
+        return desk_page(status=503, unavailable=True)
+    if not member:
+        return desk_page(status=403, denied=True)
+    stewards = os.getenv("GMG_FLEX_PROJECTS_STEWARDS", "").split(",")
+    steward = member in {value.strip() for value in stewards if value.strip()}
+    details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity}
+    try:
+        if project_id is not None:
+            details["project"] = get_project(project_id, member, steward)
+            if details["project"] is None:
+                return desk_page(status=404, **details, tool_error="This project is unavailable.")
+        elif request.method == "GET" or steward:
+            details["projects"] = list_projects(member, steward)
+
+        if request.method == "GET":
+            return desk_page(**details, tool_notice=project_notices.get(request.args.get("updated")))
+
+        request.max_content_length = 24_000
+        form = request.form
+        action = form.get("action", "")
+        if project_id is None:
+            if action != "create":
+                abort(400)
+            if not steward:
+                abort(403)
+            roles = []
+            for index in range(1, 5):
+                title = form.get(f"role_title_{index}", "").strip()
+                if title:
+                    try:
+                        capacity = int(form.get(f"role_capacity_{index}", ""))
+                    except ValueError:
+                        raise ProjectError("Enter a whole number of volunteers for each role.") from None
+                    roles.append((title, capacity))
+            project_id = create_project(member, steward, form.get("title", ""), form.get("brief", ""),
+                                        form.get("deliverable", ""), form.get("deadline", ""), roles)
+        else:
+            if action not in project_notices or action == "create":
+                abort(400)
+            name = identity.get("name")
+            update_project(project_id, member, name if isinstance(name, str) and name.strip() else "GMG member",
+                           steward, action, form)
+        return redirect(url_for("desk_projects", project_id=project_id, updated=action), 303)
+    except ProjectForbidden as error:
+        return desk_page(status=403, **details, tool_error=str(error))
+    except ProjectNotFound:
+        details.pop("project", None)
+        return desk_page(status=404, **details, tool_error="This project is unavailable.")
+    except ProjectConflict as error:
+        return desk_page(status=409, **details, tool_error=str(error), project_form=request.form)
+    except ProjectError as error:
+        return desk_page(status=422, **details, tool_error=str(error), project_form=request.form)
+    except (AzureError, OSError, TypeError, ValueError, KeyError) as error:
+        web.logger.warning("GMG Flex Projects unavailable (%s)", type(error).__name__)
+        return desk_page(status=503, **details, tool_error="Projects & Requests is temporarily unavailable. Try again shortly.")
 
 
 @web.post("/api/desk/logout")

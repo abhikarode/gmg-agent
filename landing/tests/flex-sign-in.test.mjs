@@ -7,6 +7,16 @@ import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 
 const fixturePath = fileURLToPath(new URL("./flex_oidc_fixture.py", import.meta.url));
+const fixturePicture = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVQIHWP4DwABAQEAG7buVgAAAABJRU5ErkJggg==", "base64",
+);
+
+function mockLinkedInPicture(context) {
+  return context.route(/^https:\/\/media\.licdn(?:-ei)?\.com\/dms\/image\//, route =>
+    route.request().url().endsWith("unavailable-photo")
+      ? route.fulfill({ status: 404 })
+      : route.fulfill({ contentType: "image/png", body: fixturePicture }));
+}
 
 test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, async (t) => {
   const fixture = spawn("python3", [fixturePath], { stdio: ["ignore", "pipe", "inherit"] });
@@ -28,6 +38,10 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
       const scenarios = [
         { name: "approved", callback: 200 },
         { name: "stale-cookie", callback: 200 },
+        { name: "redirect-cookie-stale", callback: 200 },
+        { name: "azure-cookie-encoding", callback: 200 },
+        { name: "unsafe-picture", callback: 200 },
+        { name: "unavailable-picture", callback: 200 },
         { name: "unmatched", callback: 403, message: /couldn’t match this address/ },
         { name: "expired", callback: 401, message: /sign-in attempt is no longer active/ },
         { name: "timeout", callback: 503, message: /sign-in service is temporarily unavailable/ },
@@ -37,12 +51,23 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
         await browserTest.test(scenario.name, async () => {
           const context = await browser.newContext({ ignoreHTTPSErrors: true });
           try {
+            await mockLinkedInPicture(context);
             await context.addCookies([{ name: "fixture-scenario", value: scenario.name, url: issuer }]);
             if (scenario.name === "stale-cookie") {
               await context.addCookies([{ name: "__Host-gmg-flex-desk", value: "unreadable-old-session", url: desk, secure: true }]);
             }
+            if (scenario.name === "redirect-cookie-stale") {
+              await context.addCookies([
+                { name: "__Host-gmg-flex-desk-v2", value: "unreadable-desk-session", url: desk, secure: true },
+                { name: "fixture-ignore-redirect-cookie", value: "1", url: desk },
+              ]);
+            }
+            if (scenario.name === "azure-cookie-encoding") {
+              await context.addCookies([{ name: "fixture-azure-cookie-encoding", value: "1", url: desk }]);
+            }
             const page = await context.newPage();
             page.setDefaultTimeout(12_000);
+            if (scenario.name === "unmatched") await page.setViewportSize({ width: 390, height: 844 });
             await page.goto(issuer, { waitUntil: "domcontentloaded" });
             const completion = scenario.callback === 200
               ? page.waitForResponse((response) => new URL(response.url()).pathname === "/api/desk/complete")
@@ -58,15 +83,51 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
               const callbackCookies = await callback.headerValues("set-cookie");
               assert.ok(!callbackCookies.some((cookie) => cookie.startsWith("__Host-gmg-flex-desk")));
               const joined = await completion;
-              assert.equal(joined.status(), 303);
+              assert.equal(joined.status(), 200);
+              assert.equal((await joined.allHeaders()).location, undefined);
               assert.equal(joined.request().method(), "POST");
               const target = `${desk}/api/desk?from=linkedin&session=v2`;
               await page.waitForURL(target);
+              assert.doesNotMatch(await page.locator('main').innerText(), /GMG-S2/);
               await page.getByRole("button", { name: "Find member" }).waitFor();
+              const accountName = page.locator("header .account-name");
+              const expectedName = {
+                approved: "Maya <QA> & Patil", "azure-cookie-encoding": "Maya Susare",
+                "unsafe-picture": "Fixture No Photo", "unavailable-picture": "Fixture No Photo",
+              };
+              assert.equal(await accountName.innerText(), expectedName[scenario.name] ?? "Signed in");
+              assert.equal(await accountName.locator("*").count(), 0);
+              const picture = page.locator(".account-avatar img");
+              if (scenario.name === "approved") {
+                await page.waitForFunction(() => document.querySelector(".account-avatar img")?.naturalWidth > 0);
+                assert.equal(await picture.getAttribute("referrerpolicy"), "no-referrer");
+              } else {
+                await picture.waitFor({ state: "detached" });
+              }
               const cookies = await context.cookies(desk);
               const session = cookies.find((cookie) => cookie.name === "__Host-gmg-flex-desk-v2");
               assert.ok(session?.secure && session.httpOnly && session.sameSite === "Lax");
+              assert.match(session.value, /^[A-Za-z0-9_-]+$/);
               assert.ok(!cookies.some((cookie) => cookie.name === "__Host-gmg-flex-oauth"));
+              if (scenario.name === "approved") {
+                await testNameSearch(page);
+                await page.getByRole("link", { name: "Ask GMG", exact: true }).click();
+                await page.getByRole("textbox", { name: "Ask about the GMG community" }).fill("Who works ate AWS?");
+                await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
+                const answer = page.getByRole("region", { name: "Ask GMG answer" });
+                await answer.getByRole("link", { name: "Synthetic Network Contact" }).waitFor();
+                assert.match(await answer.innerText(), /Amazon Web Services.*Connections export/);
+                await testLocationChanges(page);
+                await page.setViewportSize({ width: 320, height: 800 });
+                const signOut = page.getByRole("button", { name: "Sign out" });
+                assert.equal(await accountName.innerText(), "Maya <QA> & Patil");
+                assert.equal(await page.locator("header").evaluate(header => header.scrollWidth <= header.clientWidth), true);
+                await signOut.click();
+                await page.getByRole("heading", { name: "You’re signed out" }).waitFor();
+                assert.equal(await accountName.count(), 0);
+                assert.equal(await signOut.count(), 0);
+                await page.goto(target);
+              }
               await context.clearCookies({ name: "__Host-gmg-flex-desk-v2" });
               assert.equal((await page.reload({ waitUntil: "domcontentloaded" })).status(), 401);
               await page.getByText(/couldn’t open your session after sign-in/).waitFor();
@@ -74,13 +135,140 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
               await page.getByText(scenario.message).waitFor();
               assert.ok(!((await context.cookies(desk)).some((cookie) => cookie.name === "__Host-gmg-flex-desk-v2")));
             }
+            const gmgWebsite = page.getByRole("link", { name: "Open GMG website", exact: true });
+            if (scenario.name === "unmatched") {
+              assert.equal(await page.getByRole("heading", { name: "Check your GMG profile email" }).count(), 1);
+              assert.equal(await gmgWebsite.getAttribute("href"), "https://www.garjemarathi.com/");
+              assert.ok(await gmgWebsite.isVisible());
+              const guidance = await page.locator("main").innerText();
+              assert.match(guidance, /LinkedIn verified unmatched@example[.]test/);
+              assert.match(guidance, /add this email to your existing GMG profile/);
+              assert.match(guidance, /After the directory updates/);
+              assert.doesNotMatch(guidance, /\bmember@example[.]test\b/);
+            } else {
+              assert.equal(await gmgWebsite.count(), 0);
+            }
             assert.equal(await page.getByRole("link", { name: "Try LinkedIn sign-in again" }).count(), 1);
             assert.equal(await page.getByRole("button", { name: "Find member" }).count(), 0);
+            assert.equal(await page.locator("header .desk-account").count(), 0);
           } finally {
             await context.close();
           }
         });
       }
+
+      await browserTest.test("a project moves from publishing to volunteering to delivery", async () => {
+        const board = `${desk}/api/desk/projects`;
+        const title = `Bilingual workshop fixture · ${engine.name()}`;
+        const date = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+        const contexts = [];
+        async function signIn(scenario) {
+          const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
+          contexts.push(context);
+          await mockLinkedInPicture(context);
+          await context.addCookies([{ name: "fixture-scenario", value: scenario, url: issuer }]);
+          const page = await context.newPage();
+          page.setDefaultTimeout(10_000);
+          await page.goto(issuer, { waitUntil: "domcontentloaded" });
+          await page.getByRole("link", { name: "Continue with LinkedIn" }).click();
+          await page.getByRole("link", { name: "Projects & Requests" }).click();
+          await page.waitForURL(board);
+          return page;
+        }
+
+        try {
+          const lead = await signIn("project-steward");
+          await lead.getByLabel("Project title").fill(title);
+          await lead.getByLabel("What are you working on?").fill("Assemble a synthetic workshop for the pilot test.");
+          await lead.getByLabel("What will the team deliver?").fill("A bilingual workshop kit.");
+          await lead.getByLabel(/Apply by/).fill(date);
+          await lead.locator('[name="role_title_1"]').fill("Workshop facilitator");
+          await lead.getByRole("button", { name: "Publish and open recruiting", exact: true }).click();
+          await lead.getByRole("heading", { name: title, exact: true }).waitFor();
+          const projectUrl = lead.url().split("?")[0];
+          assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
+
+          const volunteer = await signIn("project-volunteer");
+          await volunteer.waitForFunction(() => document.querySelector(".account-avatar img")?.naturalWidth > 0);
+          assert.equal(await volunteer.locator(".account-name").innerText(), "Fixture Volunteer");
+          assert.equal(await volunteer.getByRole("link", { name: "Publish a project" }).count(), 0);
+          await volunteer.getByRole("link", { name: title }).click();
+          await volunteer.getByRole("radio", { name: /Workshop facilitator/ }).check();
+          await volunteer.getByLabel(/Note to the coordinator/).fill("Synthetic private volunteer note.");
+          await volunteer.getByRole("button", { name: "Request to volunteer" }).click();
+          await volunteer.getByText("Awaiting review", { exact: true }).waitFor();
+          assert.equal(await volunteer.getByText("Synthetic private volunteer note.").count(), 0);
+
+          await lead.goto(projectUrl, { waitUntil: "domcontentloaded" });
+          await lead.getByText("Synthetic private volunteer note.", { exact: true }).waitFor();
+          await lead.getByRole("button", { name: "Accept Fixture Volunteer for Workshop facilitator" }).click();
+          await lead.getByRole("button", { name: "Start project" }).click();
+          await lead.getByLabel("What did the team deliver?").fill("The fixture team completed the bilingual workshop kit.");
+          await lead.getByLabel(/Link to the work/).fill("https://example.test/workshop-kit");
+          await lead.getByRole("button", { name: "Publish outcome" }).click();
+          await lead.getByRole("heading", { name: "What the team delivered" }).waitFor();
+
+          await volunteer.goto(projectUrl, { waitUntil: "domcontentloaded" });
+          await volunteer.getByText("The fixture team completed the bilingual workshop kit.").waitFor();
+          assert.equal(await volunteer.getByRole("link", { name: /View project work/ }).getAttribute("href"),
+            "https://example.test/workshop-kit");
+          assert.equal(await volunteer.getByText("Accepted", { exact: true }).count(), 1);
+          assert.equal(await volunteer.getByRole("heading", { name: "Manage project" }).count(), 0);
+          assert.ok(await volunteer.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        } finally {
+          await Promise.all(contexts.map((context) => context.close()));
+        }
+      });
     });
   }
 });
+
+async function testNameSearch(page) {
+  await page.getByRole("link", { name: "Find people", exact: true }).waitFor();
+  const name = page.getByRole("searchbox", { name: "Name or part of a name" });
+  const results = page.getByRole("region", { name: "Search results" });
+  for (const query of ["Anil", "Kadlag", "Anil Kad", "Anil Kadlag"]) {
+    await name.fill(query);
+    const [response] = await Promise.all([
+      page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/desk"),
+      page.getByRole("button", { name: "Find member", exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    await results.getByRole("heading", { name: "Anil Kadlag", exact: true }).waitFor();
+    if (query === "Anil Kadlag") {
+      assert.equal(await results.getByRole("heading", { level: 3 }).first().innerText(), "Anil Kadlag");
+    }
+  }
+}
+
+async function testLocationChanges(page) {
+  await page.getByRole("link", { name: "By expertise", exact: true }).click();
+  await page.getByRole("textbox", { name: /What do you need/ }).fill("Help with startup finances");
+  const location = page.getByRole("combobox", { name: /Location/ });
+  assert.equal(await page.getByLabel("Location optional", { exact: true }).evaluate(element => element.tagName), "SELECT");
+  const search = async (expectedPlace) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/desk/people"),
+      page.getByRole("button", { name: "Find matches" }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    const place = new URLSearchParams(response.request().postData()).get("place");
+    assert.equal(place, expectedPlace);
+    await page.getByRole("heading", { name: "Suggested people" }).waitFor();
+    assert.equal(await page.locator("#people-location").inputValue(), expectedPlace);
+  };
+
+  await location.selectOption({ label: "Bay Area" });
+  await search("Bay Area");
+  assert.equal(await location.inputValue(), "Bay Area");
+  await location.selectOption({ label: "San Jose" });
+  await search("San Jose");
+  assert.equal(await location.inputValue(), "San Jose");
+  await location.selectOption({ label: "Other location…" });
+  await page.getByRole("textbox", { name: "Other location" }).fill("Toronto");
+  await search("Toronto");
+  assert.ok(await page.getByRole("textbox", { name: "Other location" }).isVisible());
+  await location.selectOption({ label: "Anywhere" });
+  await search("");
+  assert.equal(await location.inputValue(), "");
+}
