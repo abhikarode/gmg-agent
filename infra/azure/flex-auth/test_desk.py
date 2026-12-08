@@ -382,7 +382,7 @@ class FlexDeskTest(unittest.TestCase):
             callback = self.callback(mode=False)
             self.assertEqual(callback.status_code, 200)
             response = self.get("/api/desk")
-            self.assertIn(b"Search by expertise", response.data)
+            self.assertIn(b"Find people by expertise", response.data)
             self.assertNotIn(b"/api/desk/full", response.data)
             former_handoff = self.post("/api/desk/full")
             self.assertEqual((former_handoff.status_code, former_handoff.location), (303, "/api/desk"))
@@ -507,6 +507,31 @@ class FlexDeskTest(unittest.TestCase):
         self.assertNotIn('href="javascript:', rendered)
         self.assertNotIn("<img", rendered)
 
+    def test_expertise_is_the_home_view_with_name_search_still_available(self):
+        self.assertEqual(self.callback().status_code, 200)
+        with patch.dict(os.environ, {"GMG_FLEX_PEOPLE_ENABLED": "1", "GMG_FLEX_TOOLS_ENABLED": "0"}), \
+                patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(flex, "find_members", return_value=[]) as find_name, \
+                patch("desk_tools.find_people") as find_expertise:
+            home = self.get(flex.linkedin_desk_route)
+            self.assertEqual(home.status_code, 200)
+            self.assertIn(b"Find people by expertise", home.data)
+            self.assertIn(b'action="/api/desk/people"', home.data)
+            self.assertIn(b'href="/api/desk?view=name"', home.data)
+            self.assertNotIn(b'href="/api/desk/ask"', home.data)
+            find_name.assert_not_called()
+            find_expertise.assert_not_called()
+
+            search = self.get("/api/desk?view=name")
+            self.assertIn(b"Find a member", search.data)
+            self.assertIn(b'action="/api/desk?view=name"', search.data)
+            with patch.dict(os.environ, {"GMG_FLEX_PEOPLE_ENABLED": "0"}):
+                self.assertIn(b"Find a member", self.get("/api/desk").data)
+
+            self.assertEqual(self.post("/api/desk", {"name": "Fixture Name"}).status_code, 200)
+            find_name.assert_called_with("Fixture Name")
+            find_expertise.assert_not_called()
+
     def test_people_route_has_preview_switch_and_bounded_member_search(self):
         from desk_tools import find_people
         from people_match import MemberMatch, MatchResponse
@@ -524,7 +549,7 @@ class FlexDeskTest(unittest.TestCase):
             self.assertNotIn(b'href="/api/desk/people"', self.get("/api/desk").data)
             self.assertIn(b'href="/api/desk/people"', self.get("/api/desk?people=preview").data)
             with patch.dict(os.environ, {"GMG_FLEX_PEOPLE_ENABLED": "1"}):
-                self.assertIn(b'href="/api/desk/people"', self.get("/api/desk").data)
+                self.assertIn(b'action="/api/desk/people"', self.get("/api/desk").data)
             self.assertEqual(self.get("/api/desk/people").status_code, 200)
             self.assertEqual(self.post("/api/desk/people", {"need": "short"}).status_code, 400)
             self.assertEqual(self.post("/api/desk/people", {"need": "example need", "place": "x" * 91}).status_code, 400)

@@ -89,7 +89,9 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
               const target = `${desk}/api/desk?from=linkedin&session=v2`;
               await page.waitForURL(target);
               assert.doesNotMatch(await page.locator('main').innerText(), /GMG-S2/);
-              await page.getByRole("button", { name: "Find member" }).waitFor();
+              await page.getByRole("heading", { name: "Find people by expertise", exact: true }).waitFor();
+              await page.getByRole("button", { name: "Find matches" }).waitFor();
+              assert.equal(await page.getByRole("link", { name: "By expertise", exact: true }).getAttribute("aria-current"), "page");
               const accountName = page.locator("header .account-name");
               const expectedName = {
                 approved: "Maya <QA> & Patil", "azure-cookie-encoding": "Maya Susare",
@@ -111,6 +113,9 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
               assert.ok(!cookies.some((cookie) => cookie.name === "__Host-gmg-flex-oauth"));
               if (scenario.name === "approved") {
                 await testNameSearch(page);
+                await page.getByRole("link", { name: "Garje Marathi Global Community Desk home" }).click();
+                await page.getByRole("heading", { name: "Find people by expertise", exact: true }).waitFor();
+                assert.equal(await page.getByRole("textbox", { name: /What do you need/ }).inputValue(), "");
                 await page.getByRole("link", { name: "Ask GMG", exact: true }).click();
                 await page.getByRole("textbox", { name: "Ask about the GMG community" }).fill("Who works ate AWS?");
                 await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
@@ -247,7 +252,8 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
 });
 
 async function testNameSearch(page) {
-  await page.getByRole("link", { name: "Find people", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Find people", exact: true }).click();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "name");
   const name = page.getByRole("searchbox", { name: "Name or part of a name" });
   const results = page.getByRole("region", { name: "Search results" });
   for (const query of ["Anil", "Kadlag", "Anil Kad", "Anil Kadlag"]) {
