@@ -1,11 +1,13 @@
 """Bay Area CoE projects and volunteer applications in a private Azure table."""
 
+import csv
 import json
 import os
 import re
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
+from io import StringIO
 from urllib.parse import urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -24,11 +26,17 @@ MAX_ROLE_CAPACITY = 12
 MAX_SEATS = 24
 MAX_APPLICATIONS = 36
 MAX_STATE_BYTES = 60_000
+MAX_PLAN_ROWS = 50
+MAX_PLAN_TSV_BYTES = 7_900
+PLAN_COLUMNS = ("Task", "Owner", "Status")
+PROJECT_TASK_STATUSES = ("Not reported", "Not started", "In progress", "Blocked", "Done")
+PLAN_STATUSES = {status.casefold(): status for status in PROJECT_TASK_STATUSES}
 WRITE_ATTEMPTS = 4
 PILOT_TIME = ZoneInfo("America/Los_Angeles")
 PROJECT_ID = re.compile(r"[0-9a-f]{32}")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
-MANAGEMENT_ACTIONS = {"accept", "decline", "activate", "complete"}
+EMAIL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MANAGEMENT_ACTIONS = {"accept", "decline", "activate", "complete", "publish_plan", "update_task_status"}
 CONFIRMED_VOLUNTEER = {"accepted", "assigned"}
 
 
@@ -163,6 +171,19 @@ def _application_summary(application: dict) -> dict:
     return {field: application[field] for field in ("id", "role_id", "status")}
 
 
+def _format_work_plan(plan: dict | None) -> str:
+    result = StringIO(newline="")
+    writer = csv.writer(result, dialect="excel-tab", lineterminator="\n")
+    writer.writerow(PLAN_COLUMNS)
+    if plan:
+        writer.writerows(
+            (row["task"], "" if row["owner"] == "Unassigned" else row["owner"],
+             "" if row["status"] == "Not reported" else row["status"])
+            for row in plan["rows"]
+        )
+    return result.getvalue()
+
+
 def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
     actor = _actor(member_id)
     row = _read_project(table_client(), project_id)
@@ -178,6 +199,7 @@ def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
     recruiting_open = _applications_open(state, _today())
     has_room = any(role["filled"] < role["capacity"] for role in project["roles"])
     my_assignment = mine if mine and mine["status"] == "assigned" else None
+    work_plan = state.get("work_plan")
     project.update(
         can_manage=can_manage,
         recruiting_open=recruiting_open,
@@ -194,7 +216,15 @@ def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
                              for app in applications.values() if app["status"] == "assigned"] if can_manage else [],
         outcome=state["outcome"],
         artifact_url=state["artifact_url"],
+        work_plan=None if work_plan is None else {
+            "rows": [{field: row[field] for field in ("task", "owner", "status")} for row in work_plan["rows"]],
+            "revision": work_plan["revision"],
+            "published_at": work_plan["published_at"],
+            "published_on": datetime.fromisoformat(work_plan["published_at"]).astimezone(PILOT_TIME).date().isoformat(),
+        },
     )
+    if can_manage:
+        project["work_plan_tsv"] = _format_work_plan(work_plan)
     return project
 
 
@@ -320,6 +350,67 @@ def _filled(state: dict, role_id: str) -> int:
                for app in state["applications"].values())
 
 
+def _plan_rows(tsv: str) -> list[dict]:
+    if len(tsv.encode("utf-8", errors="surrogatepass")) > MAX_PLAN_TSV_BYTES:
+        raise ProjectError("The pasted work plan is too large. Use up to 7,900 bytes.")
+    data = csv.reader(StringIO(tsv, newline=""), dialect="excel-tab", strict=True)
+    rows = []
+    try:
+        header = tuple(column.strip().casefold() for column in next(data, ()))
+        if header != tuple(column.casefold() for column in PLAN_COLUMNS):
+            raise ProjectError("The first row must have the Task, Owner, and Status columns in that order.")
+        for row in data:
+            if not any(cell.strip() for cell in row):
+                continue
+            if len(row) != len(PLAN_COLUMNS):
+                raise ProjectError(f"Row {data.line_num} must have exactly three columns.")
+            task, owner, status = row
+            if any(re.search(r"[\t\r\n]", field) or EMAIL_ADDRESS.search(field) for field in (task, owner)):
+                raise ProjectError(f"Row {data.line_num} must use one line of text and omit email addresses.")
+            progress = PLAN_STATUSES.get(status.strip().casefold() or "not reported")
+            if progress is None:
+                raise ProjectError(f"Row {data.line_num} must use a status listed on the form.")
+            rows.append({
+                "task": _text(task, f"a task on row {data.line_num}", 160),
+                "owner": _text(owner, f"an owner on row {data.line_num}", 120, optional=True) or "Unassigned",
+                "status": progress,
+            })
+            if len(rows) > MAX_PLAN_ROWS:
+                raise ProjectError(f"Use up to {MAX_PLAN_ROWS} tasks per work plan.")
+    except csv.Error:
+        raise ProjectError("Paste the worksheet cells as tab-separated text.") from None
+
+    if not rows:
+        raise ProjectError("Add at least one task to publish a work plan.")
+    return rows
+
+
+def _change_work_plan(state: dict, action: str, form: Mapping[str, str]) -> None:
+    previous_plan = state.get("work_plan")
+    revision = previous_plan["revision"] if previous_plan else ""
+    if form.get("plan_revision", "") != revision:
+        raise ProjectConflict("A newer work plan was published. Reload the project before replacing it.")
+    if action == "publish_plan":
+        rows = _plan_rows(form.get("plan_tsv", ""))
+    else:
+        if not previous_plan:
+            raise ProjectError("Publish a work plan before updating a task.")
+        selection = form.get("task_index", "")
+        rows = list(previous_plan["rows"])
+        if not re.fullmatch(r"0|[1-9][0-9]?", selection) or int(selection) >= len(rows):
+            raise ProjectError("Choose a task on the current work plan.")
+        status = form.get("task_status", "")
+        if status not in PROJECT_TASK_STATUSES:
+            raise ProjectError("Choose a status from the list.")
+        index = int(selection)
+        rows[index] = dict(rows[index], status=status)
+    state["work_plan"] = {
+        "rows": rows,
+        "revision": uuid4().hex,
+        "published_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
 def _change_state(state: dict, actor: str, display_name: str, steward: bool,
                   action: str, form: Mapping[str, str]) -> None:
     if action == "apply":
@@ -337,6 +428,9 @@ def _change_state(state: dict, actor: str, display_name: str, steward: bool,
         raise ProjectError("Choose a project action shown on this page.")
     if not steward or actor != state["owner"]:
         raise ProjectForbidden("Only the project lead with current CoE steward access can make this change.")
+    if action in ("publish_plan", "update_task_status"):
+        _change_work_plan(state, action, form)
+        return
     if action == "complete":
         if state["status"] != "active":
             raise ProjectError("Only an active project can publish a delivery.")

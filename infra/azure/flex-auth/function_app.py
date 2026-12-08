@@ -102,6 +102,8 @@ project_notices = {
     "decline": "Application declined.",
     "activate": "Project started. The team is confirmed.",
     "complete": "Delivery recorded. Members can now see the outcome.",
+    "publish_plan": "Work plan published. Members can now see the updated tasks.",
+    "update_task_status": "Task status updated.",
 }
 
 oauth = OAuth(web)
@@ -712,7 +714,7 @@ def desk_projects(project_id):
     if not identity:
         return desk_page(status=401, sign_in=True)
 
-    from projects import (MAX_ROLES, ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
+    from projects import (MAX_ROLES, PROJECT_TASK_STATUSES, ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
                           create_project, get_project, list_projects, update_project)
 
     try:
@@ -725,7 +727,7 @@ def desk_projects(project_id):
     stewards = os.getenv("GMG_FLEX_PROJECTS_STEWARDS", "").split(",")
     steward = member in {value.strip() for value in stewards if value.strip()}
     details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity,
-               "max_project_roles": MAX_ROLES}
+               "max_project_roles": MAX_ROLES, "task_statuses": PROJECT_TASK_STATUSES}
     try:
         if project_id is not None:
             details["project"] = get_project(project_id, member, steward)
@@ -762,7 +764,8 @@ def desk_projects(project_id):
             name = identity.get("name")
             update_project(project_id, member, name if isinstance(name, str) and name.strip() else "GMG member",
                            steward, action, form)
-        return redirect(url_for("desk_projects", project_id=project_id, updated=action), 303)
+        anchor = "work-plan" if action in ("publish_plan", "update_task_status") else None
+        return redirect(url_for("desk_projects", project_id=project_id, updated=action, _anchor=anchor), 303)
     except ProjectForbidden as error:
         return desk_page(status=403, **details, tool_error=str(error))
     except ProjectNotFound:

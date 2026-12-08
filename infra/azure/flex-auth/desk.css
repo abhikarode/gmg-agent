@@ -535,6 +535,25 @@ form[data-pending][aria-busy="true"] {
 .project-review-description { flex: 1 1 15rem; min-width: 0; }
 .project-review-description p { margin: .2rem 0 0; }
 .project-review-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.work-plan { scroll-margin-top: 1rem; }
+.work-plan-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; }
+.work-plan-heading h3 { margin-block-end: .2rem; }
+.work-plan-heading p { margin: 0; color: var(--muted); }
+.work-plan .notice { margin-block: .75rem; }
+.work-plan-table { width: 100%; margin-block: .9rem .4rem; border-collapse: collapse; table-layout: fixed; }
+.work-plan-table th, .work-plan-table td { padding: .65rem .35rem; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; }
+.work-plan-table thead th { color: var(--accent-strong); font-size: .85rem; }
+.work-plan-table thead th:first-child { width: 45%; }
+.work-plan-table tbody th { font-weight: 690; }
+.work-plan-table td { color: var(--muted); }
+.work-plan-status { display: inline-block; padding: .1rem .44rem; border-radius: var(--control); background: var(--paper); color: var(--ink); font-size: .82rem; font-weight: 650; }
+.work-plan-status[data-status="In progress"], .work-plan-status[data-status="Done"] { background: var(--soft); color: var(--accent-strong); }
+.work-plan-status[data-status="Blocked"] { box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent-strong); }
+.work-plan-edit summary, .work-plan-import summary { width: fit-content; min-height: 2.75rem; padding-block: .5rem; color: var(--accent-strong); font-weight: 700; cursor: pointer; }
+.work-plan-edit form { display: flex; flex-wrap: wrap; gap: .35rem; }
+.work-plan-edit select { min-width: 0; max-width: 100%; }
+.work-plan-import { margin-block-start: .75rem; }
+.work-plan-import textarea { font: .9rem/1.5 ui-monospace, monospace; }
 .project-visually-hidden {
   position: absolute;
   width: 1px;

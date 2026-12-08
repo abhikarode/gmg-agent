@@ -210,11 +210,31 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           assert.equal(await lead.getByRole("link", { name: "Volunteer for a role" }).count(), 0);
           assert.equal(await lead.getByRole("button", { name: "Request to volunteer" }).count(), 0);
 
+          await lead.getByRole("link", { name: "View work plan" }).click();
+          const workPlan = lead.getByRole("region", { name: "Work plan" });
+          await workPlan.getByLabel("Paste Task, Owner, and Status columns").fill(
+            "Task\tOwner\tStatus\nDraft participant guide\tFixture Coordinator\t\nRun practice session\t\tNot started",
+          );
+          await workPlan.getByRole("button", { name: "Publish work plan" }).click();
+          await workPlan.getByRole("row", { name: /Draft participant guide Fixture Coordinator Not reported/ }).waitFor();
+          assert.equal(new URL(lead.url()).hash, "#work-plan");
+          await workPlan.locator('summary[aria-label="Update progress for Draft participant guide"]').click();
+          await workPlan.getByLabel("Progress for Draft participant guide", { exact: true }).selectOption("Done");
+          await workPlan.getByRole("button", { name: "Save progress for Draft participant guide" }).click();
+          await workPlan.getByText("1 of 2 marked done", { exact: true }).waitFor();
+
           const volunteer = await signIn("project-volunteer");
           await volunteer.waitForFunction(() => document.querySelector(".account-avatar img")?.naturalWidth > 0);
           assert.equal(await volunteer.locator(".account-name").innerText(), "Fixture Volunteer");
           assert.equal(await volunteer.getByRole("link", { name: "Publish a project" }).count(), 0);
           await volunteer.getByRole("link", { name: title }).click();
+          await volunteer.getByRole("link", { name: "View work plan" }).click();
+          const memberPlan = volunteer.getByRole("region", { name: "Work plan" });
+          await memberPlan.getByRole("row", { name: /Draft participant guide Fixture Coordinator Done/ }).waitFor();
+          await memberPlan.getByRole("row", { name: /Run practice session Unassigned Not started/ }).waitFor();
+          assert.equal(await memberPlan.locator(".work-plan-edit").count(), 0);
+          assert.equal(await memberPlan.getByRole("button", { name: "Publish work plan" }).count(), 0);
+          assert.equal(await memberPlan.getByRole("table").evaluate(table => table.scrollWidth <= table.clientWidth), true);
           await volunteer.getByRole("link", { name: "Volunteer for a role" }).click();
           assert.equal(new URL(volunteer.url()).hash, "#volunteer-roles");
           assert.equal(await volunteer.getByText(/viewing this project as its coordinator/).count(), 0);
