@@ -35,9 +35,14 @@
         {% if project.can_apply %}
         <a class="action project-volunteer-link" href="#volunteer-roles">Volunteer for a role</a>
         {% endif %}
+        {% if project.work_plan or project.can_manage %}
+        <a class="quiet project-volunteer-link" href="#work-plan">View work plan</a>
+        {% endif %}
       </div>
     </section>
+    {% if draft.get('action') not in ('publish_plan', 'update_task_status') and request.args.get('updated') not in ('publish_plan', 'update_task_status') %}
     {{ feedback() }}
+    {% endif %}
 
     {% if project.can_manage %}
     <details class="search project-review" id="volunteer-requests"{% if request.args.get('updated') in ('accept', 'decline') or draft.get('action') in ('accept', 'decline') %} open{% endif %}>
@@ -184,6 +189,75 @@
         {% endif %}
       </section>
     </div>
+
+    {% if project.work_plan or project.can_manage %}
+    {% set plan = project.work_plan %}
+    <section class="search work-plan" id="work-plan" aria-labelledby="work-plan-title" tabindex="-1">
+      <div class="work-plan-heading">
+        <div>
+          <h3 id="work-plan-title">Work plan</h3>
+          {% if plan %}
+          {% set done = plan.rows|selectattr('status', 'equalto', 'Done')|list|length %}
+          {% set unreported = plan.rows|selectattr('status', 'equalto', 'Not reported')|list|length %}
+          <p>{{ done }} of {{ plan.rows|length }} marked done{% if unreported %} · {{ unreported }} without a reported status{% endif %}</p>
+          {% else %}
+          <p>Publish the tasks and owners members should see.</p>
+          {% endif %}
+        </div>
+        {% if plan %}<p class="tool-source">Updated <time datetime="{{ plan.published_at }}">{{ plan.published_on or plan.published_at[:10] }}</time></p>{% endif %}
+      </div>
+      {% if draft.get('action') in ('publish_plan', 'update_task_status') and tool_error %}
+      <p class="notice" role="alert">{{ tool_error }}</p>
+      {% endif %}
+      {% if request.args.get('updated') in ('publish_plan', 'update_task_status') and tool_notice %}
+      <p class="notice" role="status">{{ tool_notice }}</p>
+      {% endif %}
+      {% if plan %}
+      <table class="work-plan-table" aria-labelledby="work-plan-title">
+        <thead><tr><th scope="col">Task</th><th scope="col">Owner</th><th scope="col">Progress</th></tr></thead>
+        <tbody>
+          {% for item in plan.rows %}
+          <tr>
+            <th scope="row">{{ item.task }}</th>
+            <td>{{ item.owner or 'Unassigned' }}</td>
+            <td>
+              <span class="work-plan-status" data-status="{{ item.status }}">{{ item.status }}</span>
+              {% if project.can_manage %}
+              <details class="work-plan-edit">
+                <summary aria-label="Update progress for {{ item.task }}">Update</summary>
+                <form method="post" action="{{ project_url }}" data-pending="Saving task progress…">
+                  <input type="hidden" name="action" value="update_task_status">
+                  <input type="hidden" name="plan_revision" value="{{ plan.revision }}">
+                  <input type="hidden" name="task_index" value="{{ loop.index0 }}">
+                  <label class="project-visually-hidden" for="task-status-{{ loop.index0 }}">Progress for {{ item.task }}</label>
+                  <select name="task_status" id="task-status-{{ loop.index0 }}">
+                    {% for status in task_statuses %}<option{% if item.status == status %} selected{% endif %}>{{ status }}</option>{% endfor %}
+                  </select>
+                  <button class="quiet" type="submit" aria-label="Save progress for {{ item.task }}">Save</button>
+                </form>
+              </details>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      {% if project.can_manage %}
+      <details class="work-plan-import"{% if not plan or draft.get('action') == 'publish_plan' %} open{% endif %}>
+        <summary>{{ 'Replace work plan' if plan else 'Add work plan from worksheet' }}</summary>
+        <form method="post" action="{{ project_url }}" data-pending="Publishing work plan…">
+          <input type="hidden" name="action" value="publish_plan">
+          <input type="hidden" name="plan_revision" value="{{ draft.get('plan_revision', plan.revision if plan else '') }}">
+          <label for="plan-tsv">Paste Task, Owner, and Status columns</label>
+          <p class="tool-source" id="plan-help">Include the header row. Use Not started, In progress, Blocked, or Done. Leave Status blank if it hasn’t been reported. These columns are visible to verified GMG members.</p>
+          <textarea id="plan-tsv" name="plan_tsv" rows="5" maxlength="7900" aria-describedby="plan-help" required>{{ draft.get('plan_tsv', project.work_plan_tsv or '') }}</textarea>
+          <button class="action" type="submit">Publish work plan</button>
+        </form>
+      </details>
+      {% endif %}
+    </section>
+    {% endif %}
 
   </div>
 {% else %}

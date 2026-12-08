@@ -2,7 +2,7 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import UTC, date, datetime
 from threading import Barrier, Lock
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -111,6 +111,87 @@ class ProjectTests(unittest.TestCase):
         self.addCleanup(clock.stop)
         storage.start()
         clock.start()
+
+    def test_coordinator_publishes_a_member_readable_work_plan(self):
+        project_id = _create()
+        self.assertIsNone(_detail(project_id, "member")["work_plan"])
+        self.assertNotIn("work_plan_tsv", _detail(project_id, "member"))
+        with patch("projects.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 9, 2, 30, tzinfo=UTC)
+            _update(project_id, "owner", "publish_plan", plan_revision="",
+                    plan_tsv="task\tOWNER\tStatus\r\nDraft guide\tFixture Writer\tin progress\r\nPublish guide\t\t")
+        member_view = _detail(project_id, "member")
+        plan = member_view["work_plan"]
+        self.assertEqual(plan["rows"], [
+            {"task": "Draft guide", "owner": "Fixture Writer", "status": "In progress"},
+            {"task": "Publish guide", "owner": "Unassigned", "status": "Not reported"},
+        ])
+        self.assertEqual(plan["published_at"], "2026-12-09T02:30:00+00:00")
+        self.assertEqual(plan["published_on"], "2026-12-08")
+        self.assertNotIn("work_plan_tsv", member_view)
+        self.assertNotIn("work_plan", projects.list_projects("member", False)[0])
+        self.assertEqual(projects._plan_rows(_detail(project_id)["work_plan_tsv"]), plan["rows"])
+
+    def test_work_plan_rejects_invalid_paste_and_non_coordinators(self):
+        project_id = _create()
+        header = "Task\tOwner\tStatus\n"
+        valid = header + "Draft guide\tFixture Writer\tNot started"
+        for actor in ("member", "other-steward"):
+            with self.subTest(actor=actor), self.assertRaises(projects.ProjectForbidden):
+                _update(project_id, actor, "publish_plan", plan_tsv=valid)
+        with self.assertRaises(projects.ProjectForbidden):
+            projects.update_project(project_id, "owner", "Fixture owner", False, "publish_plan", {"plan_tsv": valid})
+        for invalid in (
+            '"Task\tOwner\tStatus',
+            "Owner\tTask\tStatus\nFixture Writer\tDraft guide\t",
+            header,
+            header + "Draft guide\tFixture Writer",
+            header + "Draft guide\tFixture Writer\tmaybe",
+            header + "Draft guide\tprivate@example.test\tDone",
+            header + '"Draft\nwith notes"\tFixture Writer\tDone',
+            header + 'Draft guide\t"Fixture\tWriter"\tDone',
+            header + ("Draft guide\tFixture Writer\tDone\n" * (projects.MAX_PLAN_ROWS + 1)),
+            header + ("ट" * projects.MAX_PLAN_TSV_BYTES),
+        ):
+            with self.subTest(tsv=invalid[:60]), self.assertRaises(projects.ProjectError):
+                _update(project_id, "owner", "publish_plan", plan_tsv=invalid)
+        self.assertIsNone(_detail(project_id, "member")["work_plan"])
+        self.assertEqual(self.table.attempts, 0)
+
+    def test_task_status_updates_one_current_row_and_survives_project_delivery(self):
+        project_id = _create()
+        tsv = "Task\tOwner\tStatus\nDraft guide\tFixture Writer\t\nPublish guide\t\tNot started"
+        _update(project_id, "owner", "publish_plan", plan_tsv=tsv)
+        starting_plan = _detail(project_id)["work_plan"]
+        revision = starting_plan["revision"]
+        _update(project_id, "member", "apply", role_id="role-1", note="Private applicant note")
+        _update(project_id, "owner", "accept", application_id=_detail(project_id)["applications"][0]["id"])
+        _update(project_id, "owner", "activate")
+        for actor in ("member", "other-steward"):
+            with self.subTest(actor=actor), self.assertRaises(projects.ProjectForbidden):
+                _update(project_id, actor, "update_task_status", plan_revision=revision,
+                        task_index="0", task_status="Done")
+        for index, status in (("00", "Done"), ("-1", "Done"), ("2", "Done"), ("0", "done"), ("0", "")):
+            with self.subTest(index=index, status=status), self.assertRaises(projects.ProjectError):
+                _update(project_id, "owner", "update_task_status", plan_revision=revision,
+                        task_index=index, task_status=status)
+        _update(project_id, "owner", "update_task_status", plan_revision=revision,
+                task_index="0", task_status="Done")
+        updated_plan = _detail(project_id, "member")["work_plan"]
+        self.assertNotEqual(updated_plan["revision"], revision)
+        self.assertEqual(updated_plan["rows"][0], dict(starting_plan["rows"][0], status="Done"))
+        self.assertEqual(updated_plan["rows"][1], starting_plan["rows"][1])
+        with self.assertRaises(projects.ProjectConflict):
+            _update(project_id, "owner", "update_task_status", plan_revision=revision,
+                    task_index="1", task_status="Blocked")
+        with self.assertRaises(projects.ProjectConflict):
+            _update(project_id, "owner", "publish_plan", plan_revision=revision, plan_tsv=tsv)
+        _update(project_id, "owner", "complete", outcome="Published guide")
+        member_view = _detail(project_id, "member")
+        self.assertEqual(member_view["status"], "completed")
+        self.assertEqual(member_view["my_application"]["status"], "accepted")
+        self.assertEqual(member_view["work_plan"], updated_plan)
+        self.assertNotIn("Private applicant note", str(member_view))
 
     def test_existing_volunteers_fill_places_and_keep_names_private(self):
         project_id = _create()
