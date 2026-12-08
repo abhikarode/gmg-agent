@@ -70,8 +70,9 @@ Projects & Requests is off by default. Confirm the candidate build includes all 
 | Azure app setting | Projects configuration |
 | --- | --- |
 | `GMG_PROJECTS_TABLE_URL` | HTTPS Table service endpoint for the existing GMG storage account. |
-| `GMG_FLEX_PROJECTS_STEWARDS` | Comma-separated GMG member IDs authorized to publish projects. Resolve these privately from the current roster. A project’s publisher manages its team and records its delivery while they retain steward access. |
-| `GMG_FLEX_PROJECTS_ENABLED` | Set to `1` to show the tool to verified GMG members. Unset it to hide the tool and stop new writes while preserving the table. |
+| `GMG_FLEX_PROJECTS_MEMBER_IDS` | Comma-separated stable GMG member IDs matched to current participants of the Bay Area CoE WhatsApp group. Refresh this private setting when the group roster changes. Empty access lists deny access. |
+| `GMG_FLEX_PROJECTS_STEWARDS` | Comma-separated GMG member IDs authorized to publish projects and view their internal work plans. Stewards also need CoE access. A project’s publisher manages the team and updates the work plan and delivery while they retain steward access. |
+| `GMG_FLEX_PROJECTS_ENABLED` | Set to `1` to enable the tool for verified GMG members whose IDs are configured for CoE access. Unset it to hide the tool and stop new writes while preserving the table. |
 
 For local storage, configure `GMG_PROJECTS_TABLE_CONNECTION_STRING` for a pre-created `gmgprojects` table in Azurite. Use synthetic project and member records. In Azure, verify that an approved coordinator can publish, a second approved member can volunteer, and the recorded outcome appears after completion. Check anonymous and unauthorized actions separately. There is no automated outreach or inference in this workflow.
 

@@ -102,7 +102,7 @@ project_notices = {
     "decline": "Application declined.",
     "activate": "Project started. The team is confirmed.",
     "complete": "Delivery recorded. Members can now see the outcome.",
-    "publish_plan": "Work plan published. Members can now see the updated tasks.",
+    "publish_plan": "Work plan published for Projects admins.",
     "update_task_status": "Task status updated.",
 }
 
@@ -518,7 +518,14 @@ def whatsapp_member(key: str):
     return member_key({"rosterKey": key})
 
 
-def desk_page(status=200, *, identity=None, **content):
+def projects_allowed(member: str | None) -> bool:
+    if not member or os.getenv("GMG_FLEX_PROJECTS_ENABLED") != "1":
+        return False
+    member_ids = os.getenv("GMG_FLEX_PROJECTS_MEMBER_IDS", "").split(",")
+    return member in {member_id.strip() for member_id in member_ids if member_id.strip()}
+
+
+def desk_page(status=200, *, identity=None, member=None, **content):
     if content.get("authorized") and identity:
         name = identity.get("name")
         if isinstance(name, str):
@@ -533,11 +540,11 @@ def desk_page(status=200, *, identity=None, **content):
     tools_enabled = os.environ.get("GMG_FLEX_TOOLS_ENABLED") == "1"
     people_enabled = os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1"
     opportunities_visible = os.getenv("GMG_FLEX_OPPORTUNITIES_VISIBLE") == "1"
-    projects_enabled = os.getenv("GMG_FLEX_PROJECTS_ENABLED") == "1"
+    projects_visible = projects_allowed(member)
     tool = content.get("tool")
     standard_tools = (tools_enabled or request.args.get("tools") == "preview"
                       or (tool and tool != "projects" and request.path != desk_route))
-    if content.get("authorized") and (standard_tools or projects_enabled or people_enabled):
+    if content.get("authorized") and (standard_tools or projects_visible or people_enabled):
         labels = dict(tool_labels) if standard_tools else {}
         if not opportunities_visible:
             labels.pop("opportunities", None)
@@ -547,7 +554,7 @@ def desk_page(status=200, *, identity=None, **content):
             labels = {"people": "By expertise", **labels}
             content["people_route"] = people_route
             content["people_tab_route"] = home_route if people_enabled else people_route
-        if projects_enabled:
+        if projects_visible:
             labels["projects"] = "Projects & Requests"
         content.update(tool_labels=labels, tools_script=tools_script, home_route=home_route,
                        search_route=url_for("desk", view="name" if people_enabled else None, tools=preview))
@@ -589,17 +596,18 @@ def desk():
                              sign_in_reference=trace_reference)
         return desk_page(status=401, sign_in=True)
     try:
-        if not member_key(identity):
+        member = member_key(identity)
+        if not member:
             return desk_page(status=403, denied=True)
         if completing_login and session:
             session.clear()
         if (request.method == "GET" and os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1"
                 and request.args.get("view") != "name"):
-            return desk_page(authorized=True, identity=identity, tool="people", tool_title=people_title)
+            return desk_page(authorized=True, identity=identity, member=member, tool="people", tool_title=people_title)
         query = request.form.get("name", "").strip()
         if len(query) > 100:
-            return desk_page(status=400, authorized=True, identity=identity, invalid_query=True)
-        return desk_page(authorized=True, identity=identity, query=query, matches=find_members(query))
+            return desk_page(status=400, authorized=True, identity=identity, member=member, invalid_query=True)
+        return desk_page(authorized=True, identity=identity, member=member, query=query, matches=find_members(query))
     except (AzureError, OSError, TypeError, ValueError):
         return desk_page(status=503, authorized=True, identity=identity, unavailable=True)
 
@@ -636,7 +644,7 @@ def desk_tool(tool):
             return desk_page(status=403, denied=True)
         from hosted_inference import MODEL_LABEL
 
-        details.update(authorized=True, identity=identity)
+        details.update(authorized=True, identity=identity, member=member)
         posting = request.method == "POST"
         request.max_content_length = 24_000
         if tool == "people":
@@ -724,9 +732,11 @@ def desk_projects(project_id):
         return desk_page(status=503, unavailable=True)
     if not member:
         return desk_page(status=403, denied=True)
+    if not projects_allowed(member):
+        abort(404)
     stewards = os.getenv("GMG_FLEX_PROJECTS_STEWARDS", "").split(",")
     steward = member in {value.strip() for value in stewards if value.strip()}
-    details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity,
+    details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity, "member": member,
                "max_project_roles": MAX_ROLES, "task_statuses": PROJECT_TASK_STATUSES}
     try:
         if project_id is not None:

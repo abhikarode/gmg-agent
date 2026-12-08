@@ -201,7 +201,7 @@
           {% set unreported = plan.rows|selectattr('status', 'equalto', 'Not reported')|list|length %}
           <p>{{ done }} of {{ plan.rows|length }} marked done{% if unreported %} · {{ unreported }} without a reported status{% endif %}</p>
           {% else %}
-          <p>Publish the tasks and owners members should see.</p>
+          <p>Publish the tasks and owners Projects admins should see.</p>
           {% endif %}
         </div>
         {% if plan %}<p class="tool-source">Updated <time datetime="{{ plan.published_at }}">{{ plan.published_on or plan.published_at[:10] }}</time></p>{% endif %}
@@ -250,7 +250,7 @@
           <input type="hidden" name="action" value="publish_plan">
           <input type="hidden" name="plan_revision" value="{{ draft.get('plan_revision', plan.revision if plan else '') }}">
           <label for="plan-tsv">Paste Task, Owner, and Status columns</label>
-          <p class="tool-source" id="plan-help">Include the header row. Use Not started, In progress, Blocked, or Done. Leave Status blank if it hasn’t been reported. These columns are visible to verified GMG members.</p>
+          <p class="tool-source" id="plan-help">Include the header row. Use Not started, In progress, Blocked, or Done. Leave Status blank if it hasn’t been reported. These columns are visible to Projects admins.</p>
           <textarea id="plan-tsv" name="plan_tsv" rows="5" maxlength="7900" aria-describedby="plan-help" required>{{ draft.get('plan_tsv', project.work_plan_tsv or '') }}</textarea>
           <button class="action" type="submit">Publish work plan</button>
         </form>
