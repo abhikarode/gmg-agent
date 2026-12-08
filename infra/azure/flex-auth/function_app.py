@@ -528,11 +528,14 @@ def desk_page(status=200, *, identity=None, **content):
         if content["account_photo"]:
             content["tools_script"] = tools_script
     tools_enabled = os.environ.get("GMG_FLEX_TOOLS_ENABLED") == "1"
+    opportunities_visible = os.getenv("GMG_FLEX_OPPORTUNITIES_VISIBLE") == "1"
     projects_enabled = os.getenv("GMG_FLEX_PROJECTS_ENABLED") == "1"
     tool = content.get("tool")
     standard_tools = tools_enabled or request.args.get("tools") == "preview" or (tool and tool != "projects")
     if content.get("authorized") and (standard_tools or projects_enabled):
         labels = dict(tool_labels) if standard_tools else {}
+        if not opportunities_visible:
+            labels.pop("opportunities", None)
         if (os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1" or request.args.get("people") == "preview"
                 or content.get("tool") == "people"):
             labels = {"people": "By expertise", **labels}
@@ -542,7 +545,8 @@ def desk_page(status=200, *, identity=None, **content):
         content.update(tool_labels=labels, tools_script=tools_script,
                        search_route=f"{desk_route}?tools=preview" if standard_tools and not tools_enabled else desk_route)
     response = make_response(render_template("desk.html", style=desk_css, landing=landing_origin,
-                                             start=desk_start, classic_enabled=classic_enabled, **content), status)
+                                             start=desk_start, classic_enabled=classic_enabled,
+                                             opportunities_visible=opportunities_visible, **content), status)
     response.headers["Content-Security-Policy"] = (
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
         f"style-src 'sha256-{desk_style_hash}'; img-src {landing_origin} "

@@ -439,6 +439,23 @@ class FlexDeskTest(unittest.TestCase):
             self.assertEqual([card["name"] for card in member_desk.exact_members("Anil Kadlag")], ["Anil Kadlag"])
             self.assertEqual(member_desk.exact_members("Anil"), [])
 
+    def test_opportunities_navigation_can_be_hidden_and_restored(self):
+        import desk_tools
+
+        self.callback()
+        with patch.dict(os.environ, {
+            "GMG_FLEX_TOOLS_ENABLED": "1", "GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_OPPORTUNITIES_VISIBLE": "0",
+        }), patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+            patch.object(flex, "find_members", return_value=[]):
+            response = self.get("/api/desk")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'href="/api/desk/projects"', response.data)
+            self.assertNotIn(b'href="/api/desk/opportunities"', response.data)
+            with patch.object(desk_tools, "opportunities", return_value="<p>Fixture role</p>"):
+                self.assertIn(b"Fixture role", self.get("/api/desk/opportunities").data)
+            with patch.dict(os.environ, {"GMG_FLEX_OPPORTUNITIES_VISIBLE": "1"}):
+                self.assertIn(b'href="/api/desk/opportunities"', self.get("/api/desk").data)
+
     def test_tools_require_current_membership_and_same_origin_writes(self):
         for name in ("ask", "opportunities", "expertise", "people"):
             path = f"/api/desk/{name}"
