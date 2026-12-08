@@ -704,7 +704,7 @@ def desk_projects(project_id):
     if not identity:
         return desk_page(status=401, sign_in=True)
 
-    from projects import (ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
+    from projects import (MAX_ROLES, ProjectConflict, ProjectError, ProjectForbidden, ProjectNotFound,
                           create_project, get_project, list_projects, update_project)
 
     try:
@@ -716,7 +716,8 @@ def desk_projects(project_id):
         return desk_page(status=403, denied=True)
     stewards = os.getenv("GMG_FLEX_PROJECTS_STEWARDS", "").split(",")
     steward = member in {value.strip() for value in stewards if value.strip()}
-    details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity}
+    details = {"authorized": True, "tool": "projects", "project_steward": steward, "identity": identity,
+               "max_project_roles": MAX_ROLES}
     try:
         if project_id is not None:
             details["project"] = get_project(project_id, member, steward)
@@ -737,7 +738,7 @@ def desk_projects(project_id):
             if not steward:
                 abort(403)
             roles = []
-            for index in range(1, 5):
+            for index in range(1, MAX_ROLES + 1):
                 title = form.get(f"role_title_{index}", "").strip()
                 if title:
                     try:
