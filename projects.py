@@ -199,7 +199,7 @@ def get_project(project_id: str, member_id: str, steward: bool) -> dict | None:
     recruiting_open = _applications_open(state, _today())
     has_room = any(role["filled"] < role["capacity"] for role in project["roles"])
     my_assignment = mine if mine and mine["status"] == "assigned" else None
-    work_plan = state.get("work_plan")
+    work_plan = state.get("work_plan") if steward else None
     project.update(
         can_manage=can_manage,
         recruiting_open=recruiting_open,

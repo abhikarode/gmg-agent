@@ -112,11 +112,13 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
               assert.match(session.value, /^[A-Za-z0-9_-]+$/);
               assert.ok(!cookies.some((cookie) => cookie.name === "__Host-gmg-flex-oauth"));
               if (scenario.name === "approved") {
+                assert.equal(await page.getByRole("link", { name: "Projects & Requests Beta", exact: true }).count(), 0);
                 await testNameSearch(page);
                 await page.getByRole("link", { name: "Garje Marathi Global Community Desk home" }).click();
                 await page.getByRole("heading", { name: "Find people by expertise", exact: true }).waitFor();
                 assert.equal(await page.getByRole("textbox", { name: /What do you need/ }).inputValue(), "");
                 await page.getByRole("link", { name: "Ask GMG", exact: true }).click();
+                assert.equal(await page.getByRole("link", { name: "Projects & Requests Beta", exact: true }).count(), 0);
                 await page.getByRole("textbox", { name: "Ask about the GMG community" }).fill("Who works ate AWS?");
                 await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
                 const answer = page.getByRole("region", { name: "Ask GMG answer" });
@@ -176,14 +178,19 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           page.setDefaultTimeout(10_000);
           await page.goto(issuer, { waitUntil: "domcontentloaded" });
           await page.getByRole("link", { name: "Continue with LinkedIn" }).click();
+          await page.getByRole("heading", { name: "Find people by expertise", exact: true }).waitFor();
+          return page;
+        }
+
+        async function openBoard(page) {
           await page.getByRole("link", { name: "Projects & Requests Beta", exact: true }).click();
           await page.waitForURL(board);
           await page.getByRole("heading", { name: "Projects & Requests Beta", exact: true }).waitFor();
-          return page;
         }
 
         try {
           const lead = await signIn("project-steward");
+          await openBoard(lead);
           await lead.getByLabel("Project title").fill(title);
           await lead.getByLabel("What are you working on?").fill("Assemble a synthetic workshop for the pilot test.");
           await lead.getByLabel("What will the team deliver?").fill("A bilingual workshop kit.");
@@ -199,6 +206,18 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           await lead.getByText("Sponsor outreach", { exact: true }).waitFor();
           const projectUrl = lead.url().split("?")[0];
           assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
+          const outsider = await signIn("approved");
+          for (const url of [board, projectUrl]) {
+            const response = await outsider.goto(url, { waitUntil: "domcontentloaded" });
+            assert.equal(response.status(), 404);
+            assert.ok(!(await response.text()).includes(title));
+          }
+          const outsiderPost = await outsider.request.post(projectUrl, {
+            headers: { Origin: desk },
+            form: { action: "apply", role_id: "fixture-role" },
+          });
+          assert.equal(outsiderPost.status(), 404);
+
           await lead.getByText(/viewing this project as its coordinator/).waitFor();
           const review = lead.locator("#volunteer-requests > summary");
           const emptyReview = lead.getByText("No volunteer requests yet.", { exact: true });
@@ -222,19 +241,19 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           await workPlan.getByLabel("Progress for Draft participant guide", { exact: true }).selectOption("Done");
           await workPlan.getByRole("button", { name: "Save progress for Draft participant guide" }).click();
           await workPlan.getByText("1 of 2 marked done", { exact: true }).waitFor();
+          await workPlan.getByRole("row", { name: /Run practice session Unassigned Not started/ }).waitFor();
+          assert.equal(await workPlan.getByRole("table").evaluate(table => table.scrollWidth <= table.clientWidth), true);
 
           const volunteer = await signIn("project-volunteer");
+          await openBoard(volunteer);
           await volunteer.waitForFunction(() => document.querySelector(".account-avatar img")?.naturalWidth > 0);
           assert.equal(await volunteer.locator(".account-name").innerText(), "Fixture Volunteer");
           assert.equal(await volunteer.getByRole("link", { name: "Publish a project" }).count(), 0);
-          await volunteer.getByRole("link", { name: title }).click();
-          await volunteer.getByRole("link", { name: "View work plan" }).click();
-          const memberPlan = volunteer.getByRole("region", { name: "Work plan" });
-          await memberPlan.getByRole("row", { name: /Draft participant guide Fixture Coordinator Done/ }).waitFor();
-          await memberPlan.getByRole("row", { name: /Run practice session Unassigned Not started/ }).waitFor();
-          assert.equal(await memberPlan.locator(".work-plan-edit").count(), 0);
-          assert.equal(await memberPlan.getByRole("button", { name: "Publish work plan" }).count(), 0);
-          assert.equal(await memberPlan.getByRole("table").evaluate(table => table.scrollWidth <= table.clientWidth), true);
+          const detail = await volunteer.goto(`${projectUrl}#work-plan`, { waitUntil: "domcontentloaded" });
+          assert.equal(detail.status(), 200);
+          assert.doesNotMatch(await detail.text(), /Draft participant guide|Run practice session|plan_revision/);
+          assert.equal(await volunteer.getByRole("link", { name: "View work plan" }).count(), 0);
+          assert.equal(await volunteer.locator("#work-plan").count(), 0);
           await volunteer.getByRole("link", { name: "Volunteer for a role" }).click();
           assert.equal(new URL(volunteer.url()).hash, "#volunteer-roles");
           assert.equal(await volunteer.getByText(/viewing this project as its coordinator/).count(), 0);

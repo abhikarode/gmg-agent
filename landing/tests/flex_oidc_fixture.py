@@ -28,6 +28,7 @@ os.environ.update(
     GMG_FLEX_ORIGIN="https://gmg-fixture.azurewebsites.net",
     GMG_FLEX_CLASSIC_ENABLED="0",
     GMG_FLEX_PROJECTS_ENABLED="1",
+    GMG_FLEX_PROJECTS_MEMBER_IDS="fixture-steward,fixture-volunteer",
     GMG_FLEX_PROJECTS_STEWARDS="fixture-steward",
     GMG_FLEX_TOOLS_ENABLED="1",
     GMG_FLEX_PEOPLE_ENABLED="1",
@@ -53,8 +54,12 @@ linkedin = flex.oauth.linkedin
 signing_key = RSAKey.generate_key(auto_kid=True)
 member_email = "member@example.test"
 steward_email = "steward@example.test"
+volunteer_email = "volunteer@example.test"
 members = {roster_lookup_key(member_email, flex.roster_secret): "fixture-member",
-           roster_lookup_key(steward_email, flex.roster_secret): "fixture-steward"}
+           roster_lookup_key(steward_email, flex.roster_secret): "fixture-steward",
+           roster_lookup_key(volunteer_email, flex.roster_secret): "fixture-volunteer"}
+scenario_emails = {"unmatched": "unmatched@example.test",
+                   "project-steward": steward_email, "project-volunteer": volunteer_email}
 landing = project / "landing"
 landing_html = (landing / "index.html").read_text(encoding="utf-8")
 landing_assets = {
@@ -70,7 +75,7 @@ def provider_response(request, **kwargs):
         payload = {"keys": [signing_key.as_dict()]}
     elif request.url == linkedin.server_metadata["userinfo_endpoint"]:
         code = request.headers.get("Authorization", "").removeprefix("Bearer synthetic-")
-        payload = {"sub": member_email}
+        payload = {"sub": scenario_emails.get(code, member_email)}
         if code == "project-volunteer":
             payload["picture"] = "https://media.licdn.com/dms/image/fixture-volunteer"
         elif code == "unsafe-picture":
@@ -80,7 +85,7 @@ def provider_response(request, **kwargs):
         code = parse_qs(request.body)["code"][0]
         if code == "timeout":
             raise Timeout
-        email = {"unmatched": "unmatched@example.test", "project-steward": steward_email}.get(code, member_email)
+        email = scenario_emails.get(code, member_email)
         claims = {
             "iss": linkedin.server_metadata["issuer"], "aud": linkedin.client_id,
             "sub": email, "iat": int(time()), "exp": int(time()) + 120,

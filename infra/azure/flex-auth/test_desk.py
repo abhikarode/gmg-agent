@@ -159,7 +159,8 @@ class FlexDeskTest(unittest.TestCase):
         path = "/api/desk/projects"
         with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "0"}):
             self.assertEqual(self.get(path).status_code, 404)
-        with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_PROJECTS_STEWARDS": "other-member"}), \
+        with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_PROJECTS_STEWARDS": "other-member",
+                                    "GMG_FLEX_PROJECTS_MEMBER_IDS": "fixture-member"}), \
                 patch("projects.table_client") as storage:
             self.assertEqual(self.get(path).status_code, 401)
             self.assertEqual(self.post(path, {"action": "create"}, "https://external.example").status_code, 403)
@@ -168,6 +169,32 @@ class FlexDeskTest(unittest.TestCase):
                 self.assertEqual(self.get(path).status_code, 403)
             with patch.object(flex, "lookup_member_key", return_value="fixture-member"):
                 self.assertEqual(self.post(path, {"action": "create"}).status_code, 403)
+            storage.assert_not_called()
+
+    def test_projects_allowlist_excludes_outsiders_before_storage(self):
+        board = "/api/desk/projects"
+        detail = f"{board}/{'f' * 32}"
+        setting = "GMG_FLEX_PROJECTS_MEMBER_IDS"
+        self.assertEqual(self.callback().status_code, 200)
+        with patch.dict(os.environ, {"GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_PROJECTS_STEWARDS": "fixture-member",
+                                    "GMG_FLEX_TOOLS_ENABLED": "1", "GMG_FLEX_PEOPLE_ENABLED": "1"}), \
+                patch.object(flex, "lookup_member_key", return_value="fixture-member") as roster, \
+                patch.object(flex, "find_members", return_value=[]), patch("projects.table_client") as storage:
+            for member_ids in (None, "", "fixture-member-extra, another-member"):
+                with self.subTest(member_ids=member_ids):
+                    if member_ids is None:
+                        os.environ.pop(setting, None)
+                    else:
+                        os.environ[setting] = member_ids
+                    for path in ("/api/desk", "/api/desk?view=name", "/api/desk/ask"):
+                        roster.reset_mock()
+                        page = self.get(path)
+                        self.assertEqual(page.status_code, 200)
+                        self.assertNotIn(f'href="{board}"'.encode(), page.data)
+                        roster.assert_called_once_with(KEY, ENVIRONMENT["GMG_FLEX_ROSTER_SECRET"])
+                    for path, action in ((board, "create"), (detail, "apply")):
+                        self.assertEqual(self.get(path).status_code, 404)
+                        self.assertEqual(self.post(path, {"action": action}).status_code, 404)
             storage.assert_not_called()
 
     def test_post_linkedin_401_reports_missing_or_unreadable_session(self):
@@ -445,6 +472,7 @@ class FlexDeskTest(unittest.TestCase):
         self.callback()
         with patch.dict(os.environ, {
             "GMG_FLEX_TOOLS_ENABLED": "1", "GMG_FLEX_PROJECTS_ENABLED": "1", "GMG_FLEX_OPPORTUNITIES_VISIBLE": "0",
+            "GMG_FLEX_PROJECTS_MEMBER_IDS": " fixture-member , another-member ",
         }), patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
             patch.object(flex, "find_members", return_value=[]):
             response = self.get("/api/desk")

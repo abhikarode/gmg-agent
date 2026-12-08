@@ -112,7 +112,7 @@ class ProjectTests(unittest.TestCase):
         storage.start()
         clock.start()
 
-    def test_coordinator_publishes_a_member_readable_work_plan(self):
+    def test_coordinator_publishes_an_admin_only_work_plan(self):
         project_id = _create()
         self.assertIsNone(_detail(project_id, "member")["work_plan"])
         self.assertNotIn("work_plan_tsv", _detail(project_id, "member"))
@@ -120,15 +120,21 @@ class ProjectTests(unittest.TestCase):
             clock.now.return_value = datetime(2026, 12, 9, 2, 30, tzinfo=UTC)
             _update(project_id, "owner", "publish_plan", plan_revision="",
                     plan_tsv="task\tOWNER\tStatus\r\nDraft guide\tFixture Writer\tin progress\r\nPublish guide\t\t")
-        member_view = _detail(project_id, "member")
-        plan = member_view["work_plan"]
+        admin_view = _detail(project_id, "other-steward")
+        plan = admin_view["work_plan"]
         self.assertEqual(plan["rows"], [
             {"task": "Draft guide", "owner": "Fixture Writer", "status": "In progress"},
             {"task": "Publish guide", "owner": "Unassigned", "status": "Not reported"},
         ])
         self.assertEqual(plan["published_at"], "2026-12-09T02:30:00+00:00")
         self.assertEqual(plan["published_on"], "2026-12-08")
+        self.assertNotIn("work_plan_tsv", admin_view)
+        self.assertFalse(admin_view["can_manage"])
+        member_view = _detail(project_id, "member")
+        self.assertIsNone(member_view["work_plan"])
         self.assertNotIn("work_plan_tsv", member_view)
+        self.assertTrue(member_view["can_apply"])
+        self.assertIsNone(projects.get_project(project_id, "owner", False)["work_plan"])
         self.assertNotIn("work_plan", projects.list_projects("member", False)[0])
         self.assertEqual(projects._plan_rows(_detail(project_id)["work_plan_tsv"]), plan["rows"])
 
@@ -160,7 +166,7 @@ class ProjectTests(unittest.TestCase):
 
     def test_task_status_updates_one_current_row_and_survives_project_delivery(self):
         project_id = _create()
-        tsv = "Task\tOwner\tStatus\nDraft guide\tFixture Writer\t\nPublish guide\t\tNot started"
+        tsv = "Task\tOwner\tStatus\nDraft guide\tFixture member\t\nPublish guide\t\tNot started"
         _update(project_id, "owner", "publish_plan", plan_tsv=tsv)
         starting_plan = _detail(project_id)["work_plan"]
         revision = starting_plan["revision"]
@@ -177,7 +183,7 @@ class ProjectTests(unittest.TestCase):
                         task_index=index, task_status=status)
         _update(project_id, "owner", "update_task_status", plan_revision=revision,
                 task_index="0", task_status="Done")
-        updated_plan = _detail(project_id, "member")["work_plan"]
+        updated_plan = _detail(project_id, "other-steward")["work_plan"]
         self.assertNotEqual(updated_plan["revision"], revision)
         self.assertEqual(updated_plan["rows"][0], dict(starting_plan["rows"][0], status="Done"))
         self.assertEqual(updated_plan["rows"][1], starting_plan["rows"][1])
@@ -190,7 +196,8 @@ class ProjectTests(unittest.TestCase):
         member_view = _detail(project_id, "member")
         self.assertEqual(member_view["status"], "completed")
         self.assertEqual(member_view["my_application"]["status"], "accepted")
-        self.assertEqual(member_view["work_plan"], updated_plan)
+        self.assertIsNone(member_view["work_plan"])
+        self.assertEqual(_detail(project_id, "other-steward")["work_plan"], updated_plan)
         self.assertNotIn("Private applicant note", str(member_view))
 
     def test_existing_volunteers_fill_places_and_keep_names_private(self):
