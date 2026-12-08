@@ -91,6 +91,7 @@ tools_script = (Path(__file__).parent / "desk-tools.js").read_text(encoding="utf
 tools_script_hash = base64.b64encode(hashlib.sha256(tools_script.encode()).digest()).decode()
 tool_labels = {"ask": "Ask GMG", "opportunities": "Opportunities", "expertise": "My expertise"}
 people_route = "/api/desk/people"
+people_title = "Find people by expertise"
 linkedin_image_hosts = ("media.licdn.com", "media.licdn-ei.com")
 projects_route = "/api/desk/projects"
 project_notices = {
@@ -528,22 +529,26 @@ def desk_page(status=200, *, identity=None, **content):
         if content["account_photo"]:
             content["tools_script"] = tools_script
     tools_enabled = os.environ.get("GMG_FLEX_TOOLS_ENABLED") == "1"
+    people_enabled = os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1"
     opportunities_visible = os.getenv("GMG_FLEX_OPPORTUNITIES_VISIBLE") == "1"
     projects_enabled = os.getenv("GMG_FLEX_PROJECTS_ENABLED") == "1"
     tool = content.get("tool")
-    standard_tools = tools_enabled or request.args.get("tools") == "preview" or (tool and tool != "projects")
-    if content.get("authorized") and (standard_tools or projects_enabled):
+    standard_tools = (tools_enabled or request.args.get("tools") == "preview"
+                      or (tool and tool != "projects" and request.path != desk_route))
+    if content.get("authorized") and (standard_tools or projects_enabled or people_enabled):
         labels = dict(tool_labels) if standard_tools else {}
         if not opportunities_visible:
             labels.pop("opportunities", None)
-        if (os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1" or request.args.get("people") == "preview"
-                or content.get("tool") == "people"):
+        preview = "preview" if standard_tools and not tools_enabled else None
+        home_route = url_for("desk", tools=preview)
+        if people_enabled or request.args.get("people") == "preview" or tool == "people":
             labels = {"people": "By expertise", **labels}
             content["people_route"] = people_route
+            content["people_tab_route"] = home_route if people_enabled else people_route
         if projects_enabled:
             labels["projects"] = "Projects & Requests"
-        content.update(tool_labels=labels, tools_script=tools_script,
-                       search_route=f"{desk_route}?tools=preview" if standard_tools and not tools_enabled else desk_route)
+        content.update(tool_labels=labels, tools_script=tools_script, home_route=home_route,
+                       search_route=url_for("desk", view="name" if people_enabled else None, tools=preview))
     response = make_response(render_template("desk.html", style=desk_css, landing=landing_origin,
                                              start=desk_start, classic_enabled=classic_enabled,
                                              opportunities_visible=opportunities_visible, **content), status)
@@ -586,6 +591,9 @@ def desk():
             return desk_page(status=403, denied=True)
         if completing_login and session:
             session.clear()
+        if (request.method == "GET" and os.getenv("GMG_FLEX_PEOPLE_ENABLED") == "1"
+                and request.args.get("view") != "name"):
+            return desk_page(authorized=True, identity=identity, tool="people", tool_title=people_title)
         query = request.form.get("name", "").strip()
         if len(query) > 100:
             return desk_page(status=400, authorized=True, identity=identity, invalid_query=True)
@@ -618,7 +626,7 @@ def desk_tool(tool):
     identity = desk_identity(cipher, current_desk_cookie())
     if not identity:
         return desk_page(status=401, sign_in=True)
-    title = "Find people by expertise" if tool == "people" else tool_labels[tool]
+    title = people_title if tool == "people" else tool_labels[tool]
     details = {"tool": tool, "tool_title": title}
     try:
         member = member_key(identity)

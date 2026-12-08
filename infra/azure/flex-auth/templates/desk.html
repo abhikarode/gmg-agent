@@ -12,7 +12,7 @@
 <body>
   <a class="skip-link" href="#desk-content">Skip to content</a>
   <header class="masthead">
-    <a class="brand" href="{{ search_route or '/api/desk' if authorized else landing }}" aria-label="Garje Marathi Global Community Desk home">
+    <a class="brand" href="{{ (home_route or '/api/desk') if authorized else landing }}" aria-label="Garje Marathi Global Community Desk home">
       <img src="{{ landing }}/garje-marathi-logo.png" alt="" width="96" height="48">
       <span>Garje Marathi Global</span>
     </a>
@@ -43,8 +43,11 @@
       'projects': 'Opening Projects & Requests…'
     } %}
     <nav class="tool-nav" aria-label="Community Desk tools">
+      {% if people_tab_route %}
+      <a href="{{ people_tab_route }}" data-pending="{{ opening_messages.people }}"{% if tool == 'people' %} aria-current="page"{% endif %}>{{ tool_labels.people }}</a>
+      {% endif %}
       <a href="{{ search_route }}" data-pending="Opening the member directory…"{% if not tool %} aria-current="page"{% endif %}>Find people</a>
-      {% for slug, title in tool_labels.items() %}
+      {% for slug, title in tool_labels.items() if slug != 'people' %}
       <a href="/api/desk/{{ slug }}" data-pending="{{ opening_messages[slug] }}"{% if tool == slug %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
     </nav>
@@ -154,7 +157,7 @@
       <span class="request-logo"><img src="{{ landing }}/garje-marathi-logo.png" alt="" width="80" height="40"></span>
     </div>
     <p class="request-label" id="request-label" tabindex="-1" autofocus></p>
-    <p class="request-recovery" hidden>This is taking longer than usual. <a href="{{ search_route or '/api/desk' }}">Return to the Desk</a></p>
+    <p class="request-recovery" hidden>This is taking longer than usual. <a href="{{ home_route or '/api/desk' }}">Return to the Desk</a></p>
   </dialog>
   <p class="request-status" id="request-status" role="status"></p>
   <script>{{ tools_script|safe }}</script>

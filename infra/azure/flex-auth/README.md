@@ -30,6 +30,8 @@ For a new environment, use the [Microsoft Flex Consumption setup instructions](h
 | `GMG_FLEX_TOOLS_ENABLED`, `GMG_FLEX_PEOPLE_ENABLED`, `GMG_FLEX_CLASSIC_ENABLED` | Set the first two settings to `1`. Leave the Classic switch unset so the retired Container App can stay stopped. |
 | `GMG_FLEX_OPPORTUNITIES_VISIBLE` | Set to `1` to show Opportunities in Desk navigation. The route remains membership-protected and available to the heartbeat when hidden. |
 
+With `GMG_FLEX_PEOPLE_ENABLED=1`, the Desk opens **By expertise** after sign-in. The **Find people** tab opens name search at `/api/desk?view=name`.
+
 The directory and roster live in private Blob Storage. For a fresh environment, an authorized publisher can set `GMG_BLOB_ACCOUNT_URL` and run the commands below with private files stored outside the checkout. Provide the Flex roster key to the publisher as `GMG_INTERNAL_TOKEN` through a protected environment. Member-authored expertise and the counters live in private Tables. Keep those tables when rebuilding the application.
 
 ### Optional LinkedIn connections pilot
