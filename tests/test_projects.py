@@ -158,6 +158,18 @@ class ProjectTests(unittest.TestCase):
                                                [("member", "First Volunteer", "role-1"), (None, "Second Volunteer", "role-1")])
         self.assertEqual(before["applications"], {})
 
+    def test_assignment_can_add_a_workstream_and_preserve_existing_roles(self):
+        project_id = _create()
+        row = self.table.get_entity(projects.PARTITION, project_id)
+        before = json.loads(row["Snapshot"])
+        roles = [("Design", 1), ("Documentation", 1), ("Sponsor outreach", 1)]
+        updated = projects.record_assigned_volunteers(before, roles, [("partner", "Fixture Sponsor Lead", "role-3")])
+        self.assertEqual(list(updated["roles"]), ["role-1", "role-2", "role-3"])
+        self.assertEqual({key: updated["roles"][key] for key in before["roles"]}, before["roles"])
+        self.assertEqual([role["filled"] for role in projects._summary(project_id, updated)["roles"]], [0, 0, 1])
+        with self.assertRaisesRegex(projects.ProjectError, "Preserve the existing role IDs"):
+            projects.record_assigned_volunteers(updated, roles[:2], [])
+
     def test_validation_and_verified_member_access(self):
         self.assertEqual(projects.list_projects("member", False), [])
         with self.assertRaises(projects.ProjectForbidden):
@@ -169,7 +181,7 @@ class ProjectTests(unittest.TestCase):
                 _create(deadline=deadline)
         for roles in ([], [("Design", 0)], [("Design", 13)], [("Design", True)],
                       [("Design lead", 1), ("dEsIgn  lead", 2)], [(f"Role {i}", 12) for i in range(3)],
-                      [(f"Role {i}", 1) for i in range(5)]):
+                      [(f"Role {i}", 1) for i in range(projects.MAX_ROLES + 1)]):
             with self.subTest(roles=roles), self.assertRaises(projects.ProjectError):
                 _create(roles=roles)
         project_id = _create()

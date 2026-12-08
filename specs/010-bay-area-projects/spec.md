@@ -4,7 +4,7 @@ Bay Area CoE coordinators can turn an idea into a project with a concrete delive
 
 ## Acceptance
 
-- A configured GMG member can publish a Bay Area CoE project with a title, brief, deliverable, application deadline, and up to four named roles with open slots. Other members can browse projects when the feature is enabled.
+- A configured GMG member can publish a Bay Area CoE project with a title, brief, deliverable, application deadline, and up to five named roles with open slots. Other members can browse projects when the feature is enabled.
 - A member can apply for one role per project, optionally add a note, and withdraw while the application is pending. Members see their own status and confirmed slot counts. The coordinator sees applicant names and notes and can confirm or decline each application.
 - The coordinator can start a project after confirming at least one volunteer. Starting closes pending applications and locks the team. Completion requires a written outcome and can include an HTTPS artifact link. Members can see the outcome and open the artifact.
 - The Desk checks the current GMG roster on every request. The feature flag defaults off. Third-party form submissions, non-coordinator management, overbooking, and conflicting updates are rejected. The pilot is visible to verified members and scoped to Bay Area CoE projects.

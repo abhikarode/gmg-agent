@@ -19,7 +19,7 @@ from membership import expertise_key
 
 TABLE = "gmgprojects"
 PARTITION = "bay-area-coe"
-MAX_ROLES = 4
+MAX_ROLES = 5
 MAX_ROLE_CAPACITY = 12
 MAX_SEATS = 24
 MAX_APPLICATIONS = 36
@@ -245,7 +245,7 @@ def record_assigned_volunteers(state: dict, roles: list[tuple[str, int]],
     if state["status"] != "recruiting":
         raise ProjectError("Existing volunteers can be recorded while the project is recruiting.")
     new_roles = _role_specs(roles)
-    if new_roles.keys() != state["roles"].keys():
+    if not state["roles"].keys() <= new_roles.keys():
         raise ProjectError("Preserve the existing role IDs when recording assigned volunteers.")
     applications = state["applications"].copy()
     actors = set()

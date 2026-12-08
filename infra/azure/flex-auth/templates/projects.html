@@ -250,7 +250,7 @@
           <legend>Volunteer roles</legend>
           <p id="project-role-help" class="tool-source">Enter the number of places for each role you add. A project can have up to 24 places in total.</p>
           <div class="project-role-fields">
-            {% for number in range(1, 5) %}
+            {% for number in range(1, max_project_roles + 1) %}
             <div class="project-role-field">
               <div>
                 <label for="project-role-title-{{ number }}">Role {{ number }}{% if number > 1 %} <span class="tool-source">optional</span>{% endif %}</label>

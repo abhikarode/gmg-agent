@@ -183,8 +183,14 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
           await lead.getByLabel("What will the team deliver?").fill("A bilingual workshop kit.");
           await lead.getByLabel(/Apply by/).fill(date);
           await lead.locator('[name="role_title_1"]').fill("Workshop facilitator");
+          for (const [index, role] of ["Transcription", "Editing", "Publishing", "Sponsor outreach"].entries()) {
+            const row = index + 2;
+            await lead.locator(`[name="role_title_${row}"]`).fill(role);
+            await lead.locator(`[name="role_capacity_${row}"]`).fill("1");
+          }
           await lead.getByRole("button", { name: "Publish and open recruiting", exact: true }).click();
           await lead.getByRole("heading", { name: title, exact: true }).waitFor();
+          await lead.getByText("Sponsor outreach", { exact: true }).waitFor();
           const projectUrl = lead.url().split("?")[0];
           assert.match(projectUrl, /\/api\/desk\/projects\/[0-9a-f]{32}$/);
           await lead.getByText(/viewing this project as its coordinator/).waitFor();
