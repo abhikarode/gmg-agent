@@ -118,3 +118,31 @@ Docker Compose mounts the local AlmaShines snapshot. If you use `docker run` dir
 ## Verify
 
 Run `python3 -m unittest discover -s tests` and `~/.codex/bin/codex-verify`. Verify the new backend on loopback before changing the public tunnel or the Vercel deployment.
+
+## Local MCP contract
+
+In an isolated Python 3.11 environment, install the local adapter requirements
+and start the server from the repository root.
+
+```sh
+python3 -m pip install -r requirements-mcp.txt
+python3 -m uvicorn gmg_mcp.server:app --host 127.0.0.1 --port 8765
+```
+
+In another shell, run
+`curl --fail --silent --show-error http://127.0.0.1:8765/healthz` to get
+`{"status":"ok"}`. The Streamable HTTP endpoint is at
+`http://127.0.0.1:8765/mcp`. It serves synthetic fixtures without credentials.
+Fixture URLs are metadata.
+
+Stop the manual server and run the contract tests. They start their own
+loopback server on an ephemeral port.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_mcp_contract.py' -v
+```
+
+For full repository verification, use the prepared Python 3.11 and Node 22
+environment with the repository dependencies and Playwright browsers. Run
+`python3 .codex/bin/codex-verify --ci` or `~/.codex/bin/codex-verify` from the
+repository root.
