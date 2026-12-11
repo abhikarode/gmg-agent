@@ -146,3 +146,9 @@ For full repository verification, use the prepared Python 3.11 and Node 22
 environment with the repository dependencies and Playwright browsers. Run
 `python3 .codex/bin/codex-verify --ci` or `~/.codex/bin/codex-verify` from the
 repository root.
+
+The local bearer fixture uses `gmg_mcp.authorization.create_protected_app` with
+an injected lookup of synthetic token records. Its in-process tests use
+`http://127.0.0.1:8766/mcp` and require no running server or identity provider.
+From a prepared checkout, run `python3 .codex/bin/codex-verify --ci` to verify
+both the public and protected MCP contracts.
