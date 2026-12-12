@@ -79,15 +79,19 @@ def find_people(need: str, place: str) -> tuple["MatchResponse", str]:
         inference_status.reset(state)
 
 
-def employer_results(question: str) -> tuple[str, list[dict]] | None:
-    """Use the chat parser, but keep the web result set structured and complete."""
-    from ai_agent import employer_query
+def directory_results(question: str) -> tuple[str, str, list[dict]] | None:
+    """Page explicit employer and residence lookups without a broad text or model fallback."""
+    from ai_agent import employer_query, residence_query
 
-    employer = employer_query(question)
-    if not employer:
+    if value := employer_query(question):
+        field = "employer"
+        people = (person for person, _ in _data(published_version()).search_employer(value))
+    elif value := residence_query(question):
+        field = "location"
+        people = _data(published_version()).search_residence(value)
+    else:
         return None
-    matches = _data(published_version()).search_employer(employer)
-    return employer, [card for person, _ in matches if (card := directory_card(person))]
+    return field, value, [card for person in people if (card := directory_card(person))]
 
 
 def ask_gmg(question: str) -> tuple[str, str]:

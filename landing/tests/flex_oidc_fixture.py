@@ -183,6 +183,9 @@ if __name__ == "__main__":
                     {"name": "Anil Kadlag Patil"},
                     {"name": "Arun Kadlag"},
                     {"name": "Anil Karan"},
+                    {"name": "Local Member", "current-city": "Denver", "current-state": "Colorado"},
+                    {"name": "Distant Member", "current-city": "London",
+                     "work_experiences": [{"company": "University of Edinburgh", "designation": "Colorado advisor"}]},
                     *[{"name": f"Testprefix Person {i:02}", "work_experiences": [{"company": "AWS"}]}
                       for i in range(1, 12)],
                     {"name": "Synthetic Network Contact", "profile_url_linkedin": "https://www.linkedin.com/in/synthetic-contact/",

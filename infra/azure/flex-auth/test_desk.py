@@ -646,6 +646,55 @@ class FlexDeskTest(unittest.TestCase):
             find_name.assert_called_with("Fixture Name")
             find_expertise.assert_not_called()
 
+    def test_other_location_requires_a_specific_place_before_matching(self):
+        import desk_tools
+        from people_match import MatchResponse
+
+        self.callback()
+        request = {"need": "Startup funding", "place_preset": "__custom__"}
+        result = MatchResponse(members=[], place="", ranking="directory", model="")
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "find_people", return_value=(result, "directory")) as match:
+            for value in (None, "", "  ", " Anywhere ", "कुठेही", "__custom__"):
+                form = request if value is None else {**request, "place": value}
+                response = self.post("/api/desk/people", form)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(b"Other location requires a specific place", response.data)
+                self.assertIn(b'value="__custom__" selected', response.data)
+                self.assertIn(b">Startup funding</textarea>", response.data)
+            match.assert_not_called()
+            for form, place in (({**request, "place": " Colorado "}, "Colorado"),
+                                ({**request, "place_preset": "", "place": ""}, ""),
+                                ({"need": "Startup funding", "place": ""}, "")):
+                self.assertEqual(self.post("/api/desk/people", form).status_code, 200)
+                match.assert_called_once_with("Startup funding", place)
+                match.reset_mock()
+
+    def test_residence_pages_exclude_workplace_only_matches(self):
+        import desk_tools
+
+        self.callback()
+        fixture = {"users": [
+            {"name": "Unrelated Employee", "current-city": "London",
+             "work_experiences": [{"company": "University of Edinburgh", "designation": "Colorado editor"}]},
+            *[{"name": f"Local Person {i:02}", "current-city": "Denver", "current-state": "Colorado"}
+              for i in range(12)],
+        ]}
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "published_version", return_value="residence-fixture"), \
+                patch.object(desk_tools, "published_snapshot", return_value=fixture), \
+                patch.object(desk_tools, "ask_gmg", side_effect=AssertionError("unexpected chat call")):
+            for page, total in [(1, 10), (2, 2)]:
+                body = self.post("/api/desk/ask", {"question": "Who lives in Colorado?", "page": page}).data
+                self.assertIn(f"Page {page} of 2".encode(), body)
+                self.assertEqual(body.count(b"Denver, Colorado"), total)
+                self.assertNotIn(b"Unrelated Employee", body)
+            body = self.post("/api/desk/ask", {"question": "Who lives in Edinburgh?"}).data
+            self.assertIn(b"No profiles list this location", body)
+            self.assertNotIn(b"Unrelated Employee", body)
+            self.assertIn(b"Unrelated Employee", self.post("/api/desk/ask", {
+                "question": "Who works at University of Edinburgh?"}).data)
+
     def test_people_route_has_preview_switch_and_bounded_member_search(self):
         from desk_tools import find_people
         from people_match import MemberMatch, MatchResponse

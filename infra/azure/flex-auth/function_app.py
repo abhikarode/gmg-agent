@@ -655,6 +655,10 @@ def desk_tool(tool):
                 place = request.form.get("place", "").strip()
                 if not 8 <= len(need) <= 600 or len(place) > 90:
                     return desk_page(status=400, **details, tool_error="Describe your need in 8 to 600 characters and use a location of up to 90 characters.")
+                if (request.form.get("place_preset") == "__custom__"
+                        and place.casefold() in ("", "anywhere", "कुठेही", "__custom__")):
+                    return desk_page(status=400, **details, tool_query=need, people_place=place,
+                                     people_custom=True, tool_error="Other location requires a specific place.")
                 if place.casefold() in ("anywhere", "कुठेही"):
                     place = ""
                 from desk_tools import find_people
@@ -675,12 +679,12 @@ def desk_tool(tool):
                 question = request.form.get("question", "").strip()
                 if not 1 <= len(question) <= 2000:
                     return desk_page(status=400, **details, tool_error="Enter a question of up to 2,000 characters.")
-                from desk_tools import ask_gmg, employer_results
+                from desk_tools import ask_gmg, directory_results
 
                 details["tool_query"] = question
-                if result := employer_results(question):
-                    employer, cards = result
-                    return desk_page(**details, employer=employer,
+                if result := directory_results(question):
+                    field, value, cards = result
+                    return desk_page(**details, match_field=field, match_value=value,
                                      results=result_page(cards, request.form.get("page", "")))
                 answer, engine = ask_gmg(question)
                 if engine == MODEL_LABEL:

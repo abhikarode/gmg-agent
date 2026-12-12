@@ -5,6 +5,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,6 +25,17 @@ San Pablo|San Rafael|San Ramon|Santa Clara|Santa Rosa|Saratoga|Sausalito|
 Sebastopol|Sonoma|South San Francisco|Suisun City|Sunnyvale|Tiburon|
 Union City|Vacaville|Vallejo|Walnut Creek|Woodside
 """.replace("\n", "").casefold().split("|"))
+
+BAY_AREA_PLACES = BAY_AREA_CITIES | {
+    "san josé", "bay area", "sf bay area", "san francisco bay area", "greater san francisco bay area",
+}
+CALIFORNIA_SUFFIX = re.compile(r"\s*,\s*(?:ca|california)(?:\s*,\s*(?:usa?|united states(?: of america)?))?$")
+LOCATION_ALIASES = {
+    "ca": "california", "co": "colorado", "ny": "new york", "nj": "new jersey",
+    "tx": "texas", "wa": "washington", "il": "illinois", "ma": "massachusetts",
+    "va": "virginia", "us": "united states", "usa": "united states",
+    "united states of america": "united states", "uk": "united kingdom",
+}
 
 DEFAULT_OVERLAY = "bay_area_enrichment.json"
 LINKEDIN_CONNECTION_SOURCE = "LinkedIn export"
@@ -85,6 +97,28 @@ def directory_work(member: dict) -> dict:
 def directory_location(member: dict) -> str:
     return ", ".join(filter(None, (public_work_text(member.get(key))
                                     for key in ("current-city", "current-state", "current-country"))))
+
+
+def _place_key(value: str) -> str:
+    key = normalize(value).replace(".", "")
+    return LOCATION_ALIASES.get(key, key)
+
+
+def location_filter(place: str) -> Callable[[dict], bool]:
+    """Use only recorded location components for both Desk search modes."""
+    if normalize(place) in {"bay area", "sf bay area", "san francisco bay area"}:
+        def in_bay_area(member: dict) -> bool:
+            city = CALIFORNIA_SUFFIX.sub("", normalize(public_work_text(member.get("current-city"))))
+            return city in BAY_AREA_PLACES and compatible_bay_area_location(member)
+        return in_bay_area
+
+    keys = {_place_key(part) for part in place.split(",")}
+
+    def matches(member: dict) -> bool:
+        location = directory_location(member)
+        return bool(location) and "" not in keys and keys.issubset({_place_key(part) for part in location.split(",")})
+
+    return matches
 
 
 def directory_enrichment_sources(member: dict) -> dict[str, str]:

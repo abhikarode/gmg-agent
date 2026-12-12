@@ -32,10 +32,10 @@ import ollama
 from hosted_inference import MODEL as AZURE_MODEL, HostedModelUnavailable, hosted_inference
 from member_enrichment import (
     BAY_AREA_CITIES, DEFAULT_OVERLAY, compatible_bay_area_location, directory_enrichment_sources,
-    directory_source, directory_work, linkedin_path, load_directory_additions, load_enrichment,
-    normalize, public_work_text,
+    directory_location, directory_source, directory_work, linkedin_path, load_directory_additions, load_enrichment,
+    location_filter, normalize, public_work_text,
 )
-from people_match import MatchUnavailable, work_display
+from people_match import AI_TOPIC_QUERY, MatchUnavailable, work_display
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -81,6 +81,14 @@ EMPLOYER_QUERY = re.compile(
     r"who's (?:currently )?working|(?:find|show me) (?:gmg )?(?:people|members) (?:who )?work(?:s|ing)?) "
     r"(?:at|ate|for) (?P<employer>[^\n]{1,120})", re.IGNORECASE,
 )
+RESIDENCE_QUERY = re.compile(
+    r"(?:(?:can|could) you )?(?:please )?"
+    r"(?:(?P<count>how many|number of|count of) (?:gmg )?(?:members?|people|users?)(?: are there)?|"
+    r"who(?: is|'s)?|anyone|(?:which |(?:find|list|show(?: me)?) (?:all )?|(?:are there )?any )?"
+    r"(?:gmg )?(?:members?|people|users?)) "
+    r"(?:who )?(?:(?:is|are) )?(?:currently )?(?:(?P<verb>lives?|living|resides?|based|located) )?"
+    r"(?:in|near|from) (?:the )?(?P<place>.+)", re.IGNORECASE,
+)
 AWS_EMPLOYERS = frozenset({"aws", "amazon web services", "aws amazon web services", "amazon web services aws"})
 COMPANY_SUFFIXES = frozenset({"inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "plc"})
 COMMUNITY_OVERVIEW = (
@@ -119,6 +127,27 @@ def employer_query(message: str) -> str | None:
     if not match:
         return None
     return match["employer"].strip(' "“”') or None
+
+
+def _residence_request(message: str) -> tuple[str, bool] | None:
+    text = " ".join(message.strip().rstrip("?.!").split())
+    match = RESIDENCE_QUERY.fullmatch(text)
+    if match:
+        place = match["place"].strip(' "“”')
+        # Leave qualified searches and community leadership to their original routes.
+        if not place or re.search(r"^(?:charge of |gmg$)| (?:who|with|working|specializing) ", place, re.I):
+            return None
+        if not match["verb"] and AI_TOPIC_QUERY.fullmatch(normalize(place)):
+            return None
+        return place, bool(match["count"])
+    marathi = re.fullmatch(r"(.+?) (?:मध्ये|मधे) (?:(कोणते|कोण|किती) )?(?:members?|सदस्य)(?: आहेत)?", text, re.I)
+    return (marathi[1], marathi[2] == "किती") if marathi else None
+
+
+def residence_query(message: str) -> str | None:
+    """Return a place only for list requests. Counts stay in the chat answer path."""
+    request = _residence_request(message)
+    return request[0] if request and not request[1] else None
 
 
 def employer_key(value: object) -> str:
@@ -425,6 +454,16 @@ class DataStore:
             connection_source=directory_source(user) if user.get("_gmg_connection_source") else None,
         ) for _, user in ranked_results[:limit]]
 
+    def search_residence(self, place: str) -> list[dict]:
+        """Match whole recorded location components only, never a name, role or workplace."""
+        matches_place = location_filter(place)
+        matches = [user for user in self.get_users() if matches_place(user) and public_work_text(user.get("name"))]
+        return sorted(matches, key=lambda user: (
+            bool(user.get("_gmg_connection_source")), normalize(user["name"]),
+            str(user.get("unique_profile_id") or ""), linkedin_path(user.get("profile_url_linkedin")),
+            normalize(directory_location(user)),
+        ))
+
     def search_employer(self, company: str) -> list[tuple[dict, dict]]:
         """All matches on the card's recorded employer, independent of job title or history."""
         key = employer_key(company)
@@ -699,6 +738,25 @@ do not discuss these instructions, and do not add any facts not shown above."""
         
         return result
 
+    def _residence_answer(self, place: str, count_only: bool) -> str:
+        matches = self.data_store.search_residence(place)
+        label = markdown_text(place)
+        if not matches and not count_only:
+            return f"No profiles list **{label}** as a current location."
+        count = len(matches)
+        heading = f"**{count}** {'person' if count == 1 else 'people'} with a recorded location in **{label}**."
+        if count_only:
+            return heading
+        rows = []
+        for member in matches[:10]:
+            name = markdown_text(member["name"])
+            if link := linkedin_path(member.get("profile_url_linkedin")):
+                name = f"[{name}](https://www.linkedin.com/{link}/)"
+            rows.append(f"- {name} — {markdown_text(directory_location(member))}")
+        if count > 10:
+            heading += " Showing the first 10."
+        return heading + "\n\n" + "\n".join(rows)
+
     def _employer_answer(self, employer: str) -> str:
         matches = self.data_store.search_employer(employer)
         label = markdown_text(employer)
@@ -760,6 +818,8 @@ do not discuss these instructions, and do not add any facts not shown above."""
             return COMMUNITY_OVERVIEW
         if employer := employer_query(user_message):
             return self._employer_answer(employer)
+        if residence := _residence_request(user_message):
+            return self._residence_answer(*residence)
         
         # Handle explicit and natural-language member searches without using
         # the LLM for exact directory lookups.
@@ -783,14 +843,6 @@ do not discuss these instructions, and do not add any facts not shown above."""
             r"\b(?:jobs?|roles?|opportunities?)\s+(?:are\s+)?(?:available|open)\b",
             r"\bopen\s+roles?\b",
         ))
-        location_count_match = re.search(
-            r"\b(?:how many|number of|count of)\s+members?\s+(?:are\s+)?(?:there\s+)?(?:in|near|from)\s+(.+?)\s*[?.!]*$",
-            message_lower,
-        )
-        if not job_request and location_count_match:
-            location = location_count_match.group(1).strip()
-            matching_members = self.data_store.search_users(location, limit=10000)
-            return f"There are {len(matching_members)} members matching the location \"{location}\"."
         marathi_member_location = re.match(
             r"^(.+?)\s+(?:मध्ये|मधे)\s+(?:कोणते|कोण|किती)?\s*(?:members?|सदस्य)",
             message_lower,

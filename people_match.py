@@ -10,7 +10,7 @@ from typing import Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from member_enrichment import (
-    BAY_AREA_CITIES, LINKEDIN_CONNECTION_SOURCE, compatible_bay_area_location,
+    LINKEDIN_CONNECTION_SOURCE, location_filter,
     directory_location, directory_source, directory_work, linkedin_path, missing, normalize,
     official_evidence_url, public_work_text,
 )
@@ -28,10 +28,6 @@ PLACE_ALIASES = {
     "pune": ("पुणे", "पुण्यात"),
     "san jose": ("सॅन होसे", "सॅन जोसे"),
 }
-BAY_AREA_PLACES = BAY_AREA_CITIES | {
-    "san josé", "bay area", "sf bay area", "san francisco bay area", "greater san francisco bay area",
-}
-CALIFORNIA_SUFFIX = re.compile(r"\s*,\s*(?:ca|california)(?:\s*,\s*(?:usa?|united states(?: of america)?))?$")
 AI_TOPIC_QUERY = re.compile(
     r"^(?:artificial intelligence|ai)(?: (?:in|near|around) (?:the )?(?:sf |san francisco )?bay area)?[.!?]*$"
 )
@@ -231,17 +227,11 @@ class PeopleIndex:
             return []
         weights = {word: 1 + math.log((len(self.entries) + 1) / (self.frequencies[word] + 1))
                    for word in request_tokens}
-        scope = normalize(place)
+        matches_place = location_filter(place) if place else None
         found: list[tuple[float, Candidate]] = []
         for candidate in self.entries:
-            if scope:
-                city = normalize(candidate.member.get("current-city"))
-                if scope == "bay area":
-                    city = CALIFORNIA_SUFFIX.sub("", city)
-                    if city not in BAY_AREA_PLACES or not compatible_bay_area_location(candidate.member):
-                        continue
-                elif city != scope:
-                    continue
+            if matches_place and not matches_place(candidate.member):
+                continue
             scores = []
             matched = set()
             for evidence in candidate.evidence:

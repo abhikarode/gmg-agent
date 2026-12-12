@@ -87,6 +87,15 @@ class PeopleMatchTests(unittest.TestCase):
         self.assertEqual(result.place, "Bay Area")
         self.assertEqual([match.name for match in result.members], ["GMG Member One"])
 
+    def test_other_location_matches_a_recorded_region_but_never_a_company(self):
+        people = PeopleIndex([
+            member("Local Mentor", "Seed investor", "Denver", **{"current-state": "Colorado"}),
+            member("Elsewhere", "Seed investor at Colorado Studio", "San Jose"),
+        ])
+        self.assertEqual([person.name for person in people.suggest("Startup funding", "Colorado", "").members],
+                         ["Local Mentor"])
+        self.assertEqual(people.suggest("Startup funding", "Edinburgh", "").members, [])
+
     def test_start_up_funding_fallback_requires_funding_evidence_and_location(self):
         index = PeopleIndex([
             member("Local Investor", "Venture Capital Partner", "San Jose"),

@@ -15,11 +15,12 @@
           {% for location in ("Bay Area", "San Francisco", "San Jose", "Mountain View", "San Ramon", "Fremont", "Palo Alto", "Pleasanton", "Mumbai", "Pune") %}
           <option value="{{ location }}">{{ location }}</option>
           {% endfor %}
-          <option value="__custom__">Other location…</option>
+          <option value="__custom__"{% if people_custom %} selected{% endif %}>Other location…</option>
         </select>
         <input id="people-location" name="place" maxlength="90" placeholder="Anywhere" value="{{ people_place or '' }}">
         <button class="action" type="submit">Find matches</button>
       </div>
+      <p class="tool-source" id="place-hint" hidden>Enter a city or region, or choose Anywhere.</p>
     </form>
     <details class="examples" aria-label="Search examples"{% if not people_matches %} open{% endif %} hidden>
       <summary>Try an example</summary>
@@ -82,15 +83,23 @@
   {% endif %}
 </section>
 {% endif %}
-{% if employer %}
+{% if match_field %}
 <section class="results" aria-label="Ask GMG answer">
-  <h2>Recorded employer · {{ employer }}</h2>
+  <h2>Recorded {{ match_field }} · {{ match_value }}</h2>
   {% if results.total %}
-    <p class="tool-source">Matched by company name. Employment details may have changed since the last update.</p>
+    {% if match_field == "location" %}
+      <p class="tool-source">Matched using the current city, state or country listed on each profile.</p>
+    {% else %}
+      <p class="tool-source">Matched by company name. Employment details may have changed since the last update.</p>
+    {% endif %}
     {% from "member_cards.html" import paged %}
     {{ paged(results, '/api/desk/ask', 'question', tool_query) }}
   {% else %}
-    <p class="empty-state">No profiles list this employer. Try a different company name.</p>
+    {% if match_field == "location" %}
+      <p class="empty-state">No profiles list this location. Try another city, state or country.</p>
+    {% else %}
+      <p class="empty-state">No profiles list this employer. Try a different company name.</p>
+    {% endif %}
   {% endif %}
 </section>
 {% endif %}
