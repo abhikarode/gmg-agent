@@ -26,7 +26,7 @@ Union City|Vacaville|Vallejo|Walnut Creek|Woodside
 """.replace("\n", "").casefold().split("|"))
 
 DEFAULT_OVERLAY = "bay_area_enrichment.json"
-LINKEDIN_CONNECTION_SOURCE = "Ganu Kaka’s LinkedIn connections export"
+LINKEDIN_CONNECTION_SOURCE = "LinkedIn export"
 logger = logging.getLogger(__name__)
 
 
@@ -71,6 +71,35 @@ def public_work_text(value: object) -> str:
             or sum(c.isdigit() for c in value) >= 7):
         return ""
     return value
+
+
+def directory_work(member: dict) -> dict:
+    """Keep role and employer from one record, even when a field is missing."""
+    for work in member.get("work_experiences") or ():
+        if isinstance(work, dict) and (public_work_text(work.get("company")) or public_work_text(work.get("designation"))):
+            return work
+    exported = member.get("_gmg_linkedin_work")
+    return exported if isinstance(exported, dict) else {}
+
+
+def directory_location(member: dict) -> str:
+    return ", ".join(filter(None, (public_work_text(member.get(key))
+                                    for key in ("current-city", "current-state", "current-country"))))
+
+
+def directory_enrichment_sources(member: dict) -> dict[str, str]:
+    """Never repeat contributor-provided labels, including ones in older snapshots."""
+    fields = member.get("_gmg_enrichment_sources") or {}
+    labels = {"work": LINKEDIN_CONNECTION_SOURCE, "city": "Directory enrichment",
+              "linkedin": "Directory enrichment"}
+    return {key: label for key, label in labels.items() if fields.get(key)}
+
+
+def directory_source(member: dict) -> str:
+    if (member.get("_gmg_connection_source") or (member.get("_gmg_enrichment_sources") or {}).get("work")
+            or directory_work(member) is member.get("_gmg_linkedin_work")):
+        return LINKEDIN_CONNECTION_SOURCE
+    return "GMG website"
 
 
 def official_evidence_url(value: object) -> str:
@@ -118,11 +147,22 @@ def merge_network_contacts(members: list[dict], contacts: list[dict]) -> list[di
         elif len(matches) == 1:
             index = matches[0]
             member = result[index]
-            primary = (member.get("work_experiences") or [{}])[0]
-            if (not public_work_text(primary.get("company")) and not member.get("_gmg_linkedin_work")
+            if (not directory_work(member)
                     and normalize(member.get("name")) == normalize(contact.get("name"))
                     and contact.get("_gmg_linkedin_work")):
                 result[index] = {**member, "_gmg_linkedin_work": contact["_gmg_linkedin_work"]}
+    # Names and employers are not identity keys. Retain both records and both
+    # sets of links, but surface a possible overlap even across result pages.
+    employers = defaultdict(list)
+    for i, person in enumerate(result):
+        name = normalize(person.get("name"))
+        employer = normalize(public_work_text(directory_work(person).get("company")))
+        if name and employer:
+            employers[name, employer].append(i)
+    for indexes in employers.values():
+        if len(indexes) > 1:
+            for i in indexes:
+                result[i] = {**result[i], "_gmg_possible_overlap": True}
     return result
 
 

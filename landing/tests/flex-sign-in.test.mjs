@@ -122,8 +122,15 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
                 await page.getByRole("textbox", { name: "Ask about the GMG community" }).fill("Who works ate AWS?");
                 await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
                 const answer = page.getByRole("region", { name: "Ask GMG answer" });
-                await answer.getByRole("link", { name: "Synthetic Network Contact" }).waitFor();
-                assert.match(await answer.innerText(), /Amazon Web Services.*Connections export/);
+                await answer.getByText("Showing 1–10 of 12").waitFor();
+                await answer.getByRole("button", { name: "Next", exact: true }).click();
+                await answer.getByText("Showing 11–12 of 12").waitFor();
+                await answer.getByRole("link", { name: /Synthetic Network Contact/ }).waitFor();
+                assert.match(await answer.innerText(), /Amazon Web Services[\s\S]*LinkedIn export/);
+                assert.doesNotMatch(await answer.innerText(), /Private Donor/);
+                assert.equal(new URL(page.url()).search, "");
+                await answer.getByRole("button", { name: "Previous" }).click();
+                await answer.getByText("Showing 1–10 of 12").waitFor();
                 await testLocationChanges(page);
                 await page.setViewportSize({ width: 320, height: 800 });
                 const signOut = page.getByRole("button", { name: "Sign out" });
@@ -296,6 +303,14 @@ async function testNameSearch(page) {
   assert.equal(new URL(page.url()).searchParams.get("view"), "name");
   const name = page.getByRole("searchbox", { name: "Name or part of a name" });
   const results = page.getByRole("region", { name: "Search results" });
+  await name.fill("Testpr");
+  await page.getByRole("button", { name: "Find member" }).click();
+  await results.getByText("Showing 1–10 of 11").waitFor();
+  await results.getByRole("button", { name: "Next", exact: true }).click();
+  await results.getByText("Showing 11–11 of 11").waitFor();
+  assert.equal(await results.getByRole("heading", { level: 3 }).innerText(), "Testprefix Person 11");
+  assert.equal(await name.inputValue(), "Testpr");
+  assert.doesNotMatch(page.url(), /Testpr/i);
   for (const query of ["Anil", "Kadlag", "Anil Kad", "Anil Kadlag"]) {
     await name.fill(query);
     const [response] = await Promise.all([
@@ -312,7 +327,28 @@ async function testNameSearch(page) {
 
 async function testLocationChanges(page) {
   await page.getByRole("link", { name: "By expertise", exact: true }).click();
-  await page.getByRole("textbox", { name: /What do you need/ }).fill("Help with startup finances");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const need = page.getByRole("textbox", { name: /What do you need/ });
+  const find = page.getByRole("button", { name: "Find matches" });
+  assert.equal(await need.getAttribute("placeholder"), null);
+  assert.equal(await find.isDisabled(), true);
+  await need.fill("  short   ");
+  assert.equal(await find.isDisabled(), true);
+  await page.getByRole("button", { name: "Startup funding" }).click();
+  assert.equal(await need.inputValue(), "Startup funding");
+  assert.equal(await find.isEnabled(), true);
+  await find.click();
+  await page.getByRole("heading", { name: "Suggested people" }).waitFor();
+  const first = page.locator(".member-list li").first();
+  await first.getByText("Example Mentor").click();
+  await first.getByText("Investor · Studio").waitFor();
+  assert.match(await first.innerText(), /Member expertise · Finance/);
+  assert.match(await first.innerText(), /LinkedIn profile not listed/);
+  assert.equal(await first.locator("a").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Example Partner on LinkedIn" }).getAttribute("href"),
+    "https://www.linkedin.com/in/example-fixture");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await need.fill("Help with startup finances");
   const location = page.getByRole("combobox", { name: /Location/ });
   assert.equal(await page.getByLabel("Location optional", { exact: true }).evaluate(element => element.tagName), "SELECT");
   const search = async (expectedPlace) => {

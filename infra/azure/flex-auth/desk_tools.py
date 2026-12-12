@@ -8,7 +8,7 @@ from markdown_it import MarkdownIt
 
 from expertise import CATALOG, MAX_TOPICS, expertise_entries, load_topics, save_topics, validate_topics
 from hosted_inference import inference_status
-from member_desk import published_snapshot, published_version
+from member_desk import directory_card, published_snapshot, published_version
 from membership import expertise_key
 
 if TYPE_CHECKING:
@@ -77,6 +77,17 @@ def find_people(need: str, place: str) -> tuple["MatchResponse", str]:
         return result, inference_status.get()
     finally:
         inference_status.reset(state)
+
+
+def employer_results(question: str) -> tuple[str, list[dict]] | None:
+    """Use the chat parser, but keep the web result set structured and complete."""
+    from ai_agent import employer_query
+
+    employer = employer_query(question)
+    if not employer:
+        return None
+    matches = _data(published_version()).search_employer(employer)
+    return employer, [card for person, _ in matches if (card := directory_card(person))]
 
 
 def ask_gmg(question: str) -> tuple[str, str]:

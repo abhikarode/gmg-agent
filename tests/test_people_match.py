@@ -109,3 +109,47 @@ class PeopleMatchTests(unittest.TestCase):
         ranked = recommend(index, "Start up funding", "Bay Area", "test-model", complete)
         self.assertEqual(ranked.ranking, "directory")
         self.assertEqual([match.name for match in ranked.members], ["Local Investor"])
+
+    def test_funding_uses_specific_recorded_phrases_with_a_strict_bay_area_filter(self):
+        local = [
+            member("Local VC", "VC Partner", "San José"),
+            member("Local Seed", "Seed Investments", "San Mateo, CA"),
+            member("Local Venture", "", "San Francisco Bay Area",
+                   _gmg_linkedin_work={"designation": "Venture Investor"}),
+            member("Local Startup", "", "Oakland", Specialization="Start-up fund raising"),
+            member("Local Angel", "Angel Investing", "Fremont"),
+        ]
+        index = PeopleIndex(local + [
+            member("Office", "Startup operations", "Fremont", Specialization="Charity fundraising"),
+            member("Finance", "Corporate Finance", "Oakland"),
+            member("Generic", "Investor", "Palo Alto"),
+            member("Charity", "Charity fundraising", "San Mateo"),
+            member("Unlocated", "VC Partner", ""),
+            member("Other State", "Seed Investments", "San Mateo", **{"current-state": "FL"}),
+            member("Other Country", "Angel Investor", "San José", **{"current-country": "Costa Rica"}),
+            member("Remote", "Angel Investor", "San Diego, CA"),
+        ])
+        for need in ("Startup funding", "Start up funding", "Funding for my start-up", "स्टार्टअपसाठी निधी"):
+            with self.subTest(need=need):
+                result = index.suggest(need, "Bay Area", "offline")
+                self.assertEqual(result.place, "Bay Area")
+                self.assertCountEqual([m.name for m in result.members], [m["name"] for m in local])
+
+    def test_hosted_funding_search_enforces_explicit_region_before_ranking(self):
+        index = PeopleIndex([
+            member("Local", "Venture Investor", "San Francisco Bay Area"),
+            member("Remote", "Angel Investor", "Miami"),
+            member("Local Operator", "Startup Operations", "Oakland"),
+        ])
+
+        def complete(_system, request, _schema, _timeout):
+            payload = json.loads(request)
+            if "candidates" not in payload:
+                return '{"terms":["operations","investor"],"place":""}'
+            self.assertEqual(payload["candidates"], [{"id": 1, "evidence": ["Venture Investor"]}])
+            return '{"matches":[{"id":1,"evidence":1}]}'
+
+        result = recommend(index, "Startup funding in the Bay Area", "", "test-model", complete)
+        self.assertEqual(result.place, "Bay Area")
+        self.assertEqual(result.ranking, "model")
+        self.assertEqual([m.name for m in result.members], ["Local"])

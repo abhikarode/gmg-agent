@@ -44,7 +44,7 @@ import function_app as flex
 import member_desk
 import projects
 from membership import roster_lookup_key
-from people_match import MatchResponse
+from people_match import MatchResponse, MemberMatch
 from relay_fixture import RelayFixture
 sys.path.insert(0, str(project / "tests"))
 from test_projects import FakeTable
@@ -183,11 +183,18 @@ if __name__ == "__main__":
                     {"name": "Anil Kadlag Patil"},
                     {"name": "Arun Kadlag"},
                     {"name": "Anil Karan"},
+                    *[{"name": f"Testprefix Person {i:02}", "work_experiences": [{"company": "AWS"}]}
+                      for i in range(1, 12)],
                     {"name": "Synthetic Network Contact", "profile_url_linkedin": "https://www.linkedin.com/in/synthetic-contact/",
                      "_gmg_linkedin_work": {"company": "Amazon Web Services", "designation": "Architect"},
-                     "_gmg_connection_source": "Connections export"},
+                     "_gmg_connection_source": "Private Donor’s connections export"},
                 ]}), \
                 patch("desk_tools.find_people", side_effect=lambda need, place: (
-                    MatchResponse(members=[], place=place, ranking="directory", model=""), "directory"
+                    MatchResponse(members=[
+                        MemberMatch(name="Example Mentor", evidence="Seed investor", source="GMG website",
+                                    expertise=["Finance"], role="Investor", company="Studio"),
+                        MemberMatch(name="Example Partner", evidence="Venture fund", source="LinkedIn export",
+                                    linkedin="https://www.linkedin.com/in/example-fixture", location="San Jose"),
+                    ] if need == "Startup funding" else [], place=place, ranking="directory", model=""), "directory"
                 )):
             server.serve_forever()

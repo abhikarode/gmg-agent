@@ -32,6 +32,7 @@ from azure_storage import runtime_identity, storage_endpoint
 from directory_snapshot import pin_generation
 from member_desk import (
     DESK_COOKIE, DESK_SESSION_AGE, PREVIOUS_DESK_COOKIE, desk_cipher, desk_cookie_token, desk_identity, find_members,
+    result_page,
 )
 from membership import expertise_key, lookup_member_key, normalize_email, roster_lookup_key
 from whatsapp_pilot import MAX_WEBHOOK_BYTES, Pilot, configured_pilot, handle_inbound, valid_signature
@@ -607,7 +608,8 @@ def desk():
         query = request.form.get("name", "").strip()
         if len(query) > 100:
             return desk_page(status=400, authorized=True, identity=identity, member=member, invalid_query=True)
-        return desk_page(authorized=True, identity=identity, member=member, query=query, matches=find_members(query))
+        return desk_page(authorized=True, identity=identity, member=member, query=query,
+                         results=result_page(find_members(query), request.form.get("page", "")))
     except (AzureError, OSError, TypeError, ValueError):
         return desk_page(status=503, authorized=True, identity=identity, unavailable=True)
 
@@ -673,9 +675,13 @@ def desk_tool(tool):
                 question = request.form.get("question", "").strip()
                 if not 1 <= len(question) <= 2000:
                     return desk_page(status=400, **details, tool_error="Enter a question of up to 2,000 characters.")
-                from desk_tools import ask_gmg
+                from desk_tools import ask_gmg, employer_results
 
                 details["tool_query"] = question
+                if result := employer_results(question):
+                    employer, cards = result
+                    return desk_page(**details, employer=employer,
+                                     results=result_page(cards, request.form.get("page", "")))
                 answer, engine = ask_gmg(question)
                 if engine == MODEL_LABEL:
                     details["tool_model"] = engine

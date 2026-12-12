@@ -93,6 +93,14 @@ const peopleSearch = document.querySelector("#people-search");
 if (peopleSearch) {
     const examples = peopleSearch.parentElement.querySelector(".examples");
     const need = peopleSearch.elements.need;
+    const submit = peopleSearch.querySelector('button[type="submit"]');
+    const updateSubmit = () => {
+        submit.disabled = Array.from(need.value.trim()).length < need.minLength;
+    };
+    need.addEventListener("input", updateSubmit);
+    window.addEventListener("pageshow", updateSubmit);
+    updateSubmit();
+    peopleSearch.querySelector(".example-hint").hidden = false;
     const place = peopleSearch.elements.place;
     const presets = peopleSearch.querySelector("#people-location-presets");
     const custom = "__custom__";
@@ -122,6 +130,7 @@ if (peopleSearch) {
         example.addEventListener("click", () => {
             if (peopleSearch.getAttribute("aria-busy") === "true") return;
             need.value = example.dataset.need;
+            updateSubmit();
             setLocation(example.dataset.place || "");
             need.focus();
         });

@@ -10,8 +10,9 @@ from typing import Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from member_enrichment import (
-    BAY_AREA_CITIES, compatible_bay_area_location, linkedin_path, missing, normalize, official_evidence_url,
-    public_work_text,
+    BAY_AREA_CITIES, LINKEDIN_CONNECTION_SOURCE, compatible_bay_area_location,
+    directory_location, directory_source, directory_work, linkedin_path, missing, normalize,
+    official_evidence_url, public_work_text,
 )
 
 MAX_RESULTS = 6
@@ -27,6 +28,10 @@ PLACE_ALIASES = {
     "pune": ("पुणे", "पुण्यात"),
     "san jose": ("सॅन होसे", "सॅन जोसे"),
 }
+BAY_AREA_PLACES = BAY_AREA_CITIES | {
+    "san josé", "bay area", "sf bay area", "san francisco bay area", "greater san francisco bay area",
+}
+CALIFORNIA_SUFFIX = re.compile(r"\s*,\s*(?:ca|california)(?:\s*,\s*(?:usa?|united states(?: of america)?))?$")
 AI_TOPIC_QUERY = re.compile(
     r"^(?:artificial intelligence|ai)(?: (?:in|near|around) (?:the )?(?:sf |san francisco )?bay area)?[.!?]*$"
 )
@@ -39,12 +44,19 @@ DIRECTORY_SYNONYMS = (
      ("software engineer", "software developer", "software engineering")),
 )
 STARTUP_FUNDING_QUERY = re.compile(
-    r"\bstart[- ]?ups?\s+(?:funding|fundraising|financing|capital)\b|स्टार्टअप.{0,20}निधी"
+    r"\bstart[- ]?ups?\s+(?:funding|fund[- ]?raising|financing|capital)\b"
+    r"|\b(?:funding|fund[- ]?raising|financing|capital)\s+for\s+(?:(?:my|a|our)\s+)?start[- ]?ups?\b"
+    r"|स्टार्टअप.{0,20}निधी"
 )
+# Every word of a funding phrase must occur in the same recorded field.
 STARTUP_FUNDING_TERMS = (
-    "startup funding", "startup fundraising", "startup financing", "venture capital",
-    "venture capitalist", "angel investor", "angel investing", "seed funding", "seed investor",
-    "startup investor", "early stage investor", "venture partner", "managing partner ventures",
+    "startup funding", "startup fundraising", "startup financing", "startup capital",
+    "startup investor", "startup investing", "startup investment",
+    "venture capital", "venture capitalist", "venture investor", "venture investing", "venture fund",
+    "venture partner", "managing partner ventures", "vc partner", "vc investor",
+    "angel investor", "angel investing", "angel investment",
+    "seed funding", "seed investor", "seed investment", "seed capital",
+    "early stage investor", "early stage investing", "early stage investment",
 )
 
 
@@ -65,6 +77,9 @@ class MatchRanking(BaseModel):
 
 class MemberMatch(BaseModel):
     name: str
+    role: str = ""
+    company: str = ""
+    possible_overlap: bool = False
     summary: str | None = None
     summarySource: str | None = None
     location: str | None = None
@@ -101,7 +116,12 @@ class Candidate:
 
 
 def tokens(value: str) -> frozenset[str]:
-    words = re.findall(r"[^\W_]+", normalize(value))
+    text = normalize(value)
+    words = re.findall(r"[^\W_]+", text)
+    if re.search(r"\bstart[- ]ups?\b", text):
+        words.append("startup")
+    if re.search(r"\bfund[- ]raising\b", text):
+        words.append("fundraising")
     return frozenset(word.removesuffix("s") if len(word) > 4 and not word.endswith("ss") else word
                      for word in words if len(word) >= 2 and word not in STOP)
 
@@ -142,26 +162,25 @@ class PeopleIndex:
         self.frequencies: Counter[str] = Counter()
         self.cities: dict[str, str] = {}
         for member in members:
-            name = str(member.get("name") or "").strip()
+            name = public_work_text(member.get("name"))
             if not name:
                 continue
             city = member.get("current-city")
             if isinstance(city, str) and not missing(city):
                 self.cities.setdefault(normalize(city), city)
-            enrichment = member.get("_gmg_enrichment_sources", {})
             evidence: dict[str, str] = {}
             for work in (member.get("work_experiences") or [])[:10]:
                 detail = work_display(work)
                 if detail:
-                    evidence.setdefault(detail, enrichment.get("work") or "GMG directory")
+                    evidence.setdefault(detail, directory_source(member))
             specialty = public_work_text(member.get("Specialization"))
             if specialty:
-                evidence.setdefault(specialty, "GMG directory")
+                evidence.setdefault(specialty, "GMG website")
             for topic in member.get("_gmg_member_expertise") or ():
                 evidence.setdefault(topic, "Member-reported expertise")
             exported = work_display(member.get("_gmg_linkedin_work") or {})
             if exported:
-                evidence.setdefault(exported, member.get("_gmg_connection_source") or "LinkedIn export")
+                evidence.setdefault(exported, LINKEDIN_CONNECTION_SOURCE)
             profile_summary = public_work_text(member.get("_gmg_linkedin_profile_summary"))
             if profile_summary:
                 evidence.setdefault(profile_summary, "LinkedIn profile")
@@ -184,6 +203,10 @@ class PeopleIndex:
             aliases = (place, *PLACE_ALIASES.get(place, ()))
             if any(re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", query) for alias in aliases):
                 return "Bay Area" if place == "bay area" else self.cities[place]
+        if STARTUP_FUNDING_QUERY.search(query) and re.search(
+            r"(?:^|\b(?:in|near|around) )(?:the )?(?:sf |san francisco )?bay area\b", query
+        ):
+            return "Bay Area"
         return ""
 
     def directory_place(self, chosen: str, need: str) -> str:
@@ -214,7 +237,8 @@ class PeopleIndex:
             if scope:
                 city = normalize(candidate.member.get("current-city"))
                 if scope == "bay area":
-                    if city not in BAY_AREA_CITIES or not compatible_bay_area_location(candidate.member):
+                    city = CALIFORNIA_SUFFIX.sub("", city)
+                    if city not in BAY_AREA_PLACES or not compatible_bay_area_location(candidate.member):
                         continue
                 elif city != scope:
                     continue
@@ -255,9 +279,8 @@ class PeopleIndex:
 
 def _result(candidate: Candidate, detail: Evidence) -> MemberMatch:
     member = candidate.member
-    work = (member.get("work_experiences") or [{}])[0]
-    location = ", ".join(str(member[key]).strip() for key in ("current-city", "current-state", "current-country")
-                         if not missing(member.get(key)))
+    work = directory_work(member)
+    location = directory_location(member)
     profile = linkedin_path(member.get("profile_url_linkedin"))
     profile_summary = public_work_text(member.get("_gmg_linkedin_profile_summary"))
     export_summary = work_display(member.get("_gmg_linkedin_work") or {})
@@ -266,12 +289,14 @@ def _result(candidate: Candidate, detail: Evidence) -> MemberMatch:
     if profile_summary:
         summary_source = "LinkedIn profile"
     elif export_summary:
-        summary_source = member.get("_gmg_connection_source") or "LinkedIn export"
+        summary_source = LINKEDIN_CONNECTION_SOURCE
     elif summary == bio.get("text"):
         summary_source = bio.get("source")
     else:
-        summary_source = member.get("_gmg_enrichment_sources", {}).get("work") or "GMG directory"
-    return MemberMatch(name=str(member["name"]).strip(), summary=summary or None,
+        summary_source = directory_source(member)
+    return MemberMatch(name=public_work_text(member["name"]), summary=summary or None,
+                       role=public_work_text(work.get("designation")), company=public_work_text(work.get("company")),
+                       possible_overlap=bool(member.get("_gmg_possible_overlap")),
                        summarySource=summary_source if summary else None,
                        location=location or None, linkedin=f"https://www.linkedin.com/{profile}" if profile else None,
                        evidence=detail.text, source=detail.source, sourceUrl=official_evidence_url(detail.url) or None,

@@ -18,6 +18,7 @@ FLEX_FILES = (
     "whatsapp_desk.py",
     "whatsapp_link.py",
     "templates/desk.html",
+    "templates/member_cards.html",
     "templates/projects.html",
     "templates/tools.html",
 )

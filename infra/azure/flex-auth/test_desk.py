@@ -439,6 +439,7 @@ class FlexDeskTest(unittest.TestCase):
                 patch.object(member_desk, "load_snapshot_version", return_value={"users": [fixture]}):
             self.assertEqual(member_desk.exact_members(" KAVYA  Deshmukh "), [{
                 "name": "Kavya Deshmukh", "location": "San Jose", "role": "", "company": "", "summary": "",
+                "source": "GMG website",
                 "linkedin": "https://www.linkedin.com/in/kavya-test/",
             }])
             self.assertEqual(member_desk.exact_members("Kavya"), [])
@@ -465,6 +466,91 @@ class FlexDeskTest(unittest.TestCase):
             self.assertEqual(results("*"), [])
             self.assertEqual([card["name"] for card in member_desk.exact_members("Anil Kadlag")], ["Anil Kadlag"])
             self.assertEqual(member_desk.exact_members("Anil"), [])
+
+    def test_pages_reach_every_employer_and_partial_name_match(self):
+        import desk_tools
+
+        users = [{"name": f"Ash Test {i:02}", "work_experiences": [{"company": "AWS"}]}
+                 for i in range(99)]
+        users.extend([{"name": "Ash Test", "Specialization": "AWS"},
+                      {"name": "Ash Test Extra", "work_experiences": [{"company": "PAWS"}]}])
+        question = "Who works at AWS?"
+        self.assertEqual(self.post("/api/desk/ask", {"question": question, "page": "2"}).status_code, 401)
+        self.assertEqual(self.callback().status_code, 200)
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member") as roster, \
+                patch.object(member_desk, "published_version", return_value="paging-test"), \
+                patch.object(member_desk, "published_snapshot", return_value={"users": users}), \
+                patch.object(desk_tools, "published_version", return_value="paging-test"), \
+                patch.object(desk_tools, "published_snapshot", return_value={"users": users}), \
+                patch.object(desk_tools, "ask_gmg", side_effect=AssertionError("unexpected chat call")):
+            for path, form, total in [("/api/desk/ask", {"question": question}, 99),
+                                      ("/api/desk", {"name": "Ash"}, 101)]:
+                self.assertEqual(self.post(path, form, origin="https://another.example").status_code, 403)
+                seen = []
+                for page in range(1, (total + 9) // 10 + 1):
+                    reply = self.post(path, {**form, "page": str(page)})
+                    self.assertEqual(reply.status_code, 200)
+                    self.assertEqual(reply.headers["Cache-Control"], "no-store")
+                    body = reply.get_data(as_text=True)
+                    self.assertIn(f"Showing {(page - 1) * 10 + 1}–{min(page * 10, total)} of {total}", body)
+                    self.assertEqual(">Next</button>" in body, page * 10 < total)
+                    self.assertEqual(">Previous</button>" in body, page > 1)
+                    seen.extend(re.findall(r"<h3>([^<]+)</h3>", body))
+                self.assertEqual(len(set(seen)), total)
+                self.assertEqual(len(seen), total)
+                self.assertIn("Ash Test 98", seen)
+            for value in ("-1", "0", "garbage", "1" * 100):
+                self.assertIn(b"Page 1 of 11", self.post("/api/desk", {"name": "Ash", "page": value}).data)
+            self.assertEqual(self.post("/api/desk", {"name": "Ash", "page": "1" * 5000}).status_code, 413)
+            self.assertIn(b"Page 11 of 11", self.post("/api/desk", {"name": "Ash", "page": 999}).data)
+            self.assertIn(b"No profiles list", self.post("/api/desk/ask", {"question": "Who works at Unknown?"}).data)
+            self.assertIn(b"No members found", self.post("/api/desk", {"name": "Unlisted"}).data)
+            escaped = self.post("/api/desk", {"name": "Ash\" onfocus=\"bad"})
+            self.assertNotIn(b'" onfocus="bad', escaped.data)
+            roster.return_value = None
+            for path, form in (("/api/desk", {"name": "Ash"}), ("/api/desk/ask", {"question": question})):
+                self.assertEqual(self.post(path, {**form, "page": "2"}).status_code, 403)
+
+    def test_legacy_network_snapshot_keeps_sources_private_and_suspect_roles_out_of_ranking(self):
+        from people_match import PeopleIndex
+
+        primary = {"name": "Example Name", "unique_profile_id": "a",
+                   "work_experiences": [{"company": "Example Studio", "designation": "Partner"}]}
+        other = {"name": "Example Name", "email": "hidden@example.test",
+                 "_gmg_connection_source": "Private Donor’s LinkedIn connections export",
+                 "profile_url_linkedin": "https://www.linkedin.com/in/test-fixture/?trk=hidden",
+                 "_gmg_linkedin_work": {"company": "Example Studio", "designation": "Seed Investor"}}
+        with patch.dict(os.environ, {"GMG_FLEX_NETWORK_PILOT_SHA256": "network-fixture"}), \
+                patch.object(member_desk, "snapshot_container", return_value=None), \
+                patch.object(member_desk, "load_snapshot_version", side_effect=[{"users": [primary]}, {"users": [other]}]), \
+                patch.object(member_desk, "published_version", return_value="legacy-network-fixture"):
+            users = member_desk.published_snapshot("legacy-network-fixture")["users"]
+            self.assertEqual(len(users), 2)
+            self.assertNotIn("Private Donor", str(users))
+            self.assertNotIn("hidden@example.test", str(users))
+            self.assertNotIn("Seed Investor", str(users))
+            self.assertEqual(other["_gmg_linkedin_work"]["designation"], "Seed Investor")
+            self.assertNotIn("_gmg_possible_overlap", primary)
+            self.assertEqual(PeopleIndex(users).suggest("Startup funding", "", "directory").members, [])
+            self.callback()
+            with patch.object(flex, "lookup_member_key", return_value="fixture-member"):
+                text = self.post("/api/desk", {"name": "Example Name"}).get_data(as_text=True)
+            self.assertEqual(text.count("Possible duplicate"), 2)
+            self.assertEqual(text.count('href="https://www.linkedin.com/in/test-fixture/"'), 1)
+            self.assertIn("LinkedIn profile not listed", text)
+            self.assertIn("Partner", text)
+            self.assertIn("GMG website", text)
+            self.assertIn("LinkedIn export", text)
+            for private in ("hidden@example.test", "trk=hidden", "Private Donor", "Seed Investor"):
+                self.assertNotIn(private, text)
+
+    def test_exact_names_over_ten_still_precede_prefixes(self):
+        users = [{"name": "Testprefix Extended"}] + [{"name": "Testprefix"} for _ in range(12)]
+        with patch.object(member_desk, "published_version", return_value="large-exact-fixture"), \
+                patch.object(member_desk, "published_snapshot", return_value={"users": users}):
+            self.assertEqual([x["name"] for x in member_desk.find_members("testprefix")],
+                             ["Testprefix"] * 12 + ["Testprefix Extended"])
+            self.assertEqual(len(member_desk.exact_members("testprefix")), 10)
 
     def test_opportunities_navigation_can_be_hidden_and_restored(self):
         import desk_tools

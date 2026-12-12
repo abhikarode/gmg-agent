@@ -11,7 +11,10 @@ from hmac import digest
 from cryptography.fernet import Fernet, InvalidToken
 
 from directory_snapshot import reader_manifest, load_snapshot_version, snapshot_container
-from member_enrichment import linkedin_path, merge_network_contacts, normalize, public_work_text
+from member_enrichment import (
+    LINKEDIN_CONNECTION_SOURCE, directory_location, directory_source, directory_work,
+    linkedin_path, merge_network_contacts, normalize, public_work_text,
+)
 
 PREVIOUS_DESK_COOKIE = "__Host-gmg-flex-desk"
 DESK_COOKIE = "__Host-gmg-flex-desk-v2"
@@ -55,26 +58,52 @@ def desk_identity(cipher: Fernet, cookie: str | None) -> dict | None:
     return identity if isinstance(sub, str) and 1 <= len(sub) <= 200 else None
 
 
-def _profile(member: dict) -> dict | None:
+def directory_card(member: dict) -> dict | None:
     name = public_work_text(member.get("name"))
     if not name:
         return None
-    experiences = member.get("work_experiences")
-    work = experiences[0] if isinstance(experiences, list) and experiences and isinstance(experiences[0], dict) else {}
-    if not public_work_text(work.get("company")):
-        work = member.get("_gmg_linkedin_work") or work
+    work = directory_work(member)
     link = linkedin_path(member.get("profile_url_linkedin"))
     card = {
         "name": name,
-        "location": ", ".join(filter(None, (public_work_text(member.get(field)) for field in ("current-city", "current-state", "current-country")))),
+        "location": directory_location(member),
+        "source": directory_source(member),
         "role": public_work_text(work.get("designation")),
         "company": public_work_text(work.get("company")),
         "summary": public_work_text(member.get("_gmg_linkedin_profile_summary")),
         "linkedin": f"https://www.linkedin.com/{link}/" if link else "",
     }
-    if source := public_work_text(member.get("_gmg_connection_source")):
-        card["source"] = source
+    if member.get("_gmg_possible_overlap"):
+        card["possible_overlap"] = True
     return card
+
+
+def _pilot_contact(contact: dict) -> dict:
+    """The connections file's title column cannot be reliably joined to people.
+
+    Project only permitted search fields *before* the URL merge, so a suspect
+    title cannot become a website profile's fallback or ranking evidence.
+    """
+    work = contact.get("_gmg_linkedin_work") or {}
+    company = public_work_text(work.get("company"))
+    return {
+        "name": public_work_text(contact.get("name")),
+        "profile_url_linkedin": contact.get("profile_url_linkedin"),
+        "unique_profile_id": contact.get("unique_profile_id"),
+        "_gmg_connection_source": LINKEDIN_CONNECTION_SOURCE,
+        "_gmg_linkedin_work": {"company": company} if company else {},
+    }
+
+
+def result_page(cards: list[dict], requested: str) -> dict:
+    """Page the authorized matches only. Never accept a client-supplied result list."""
+    total = len(cards)
+    pages = max(1, (total + NAME_LIMIT - 1) // NAME_LIMIT)
+    number = int(requested) if re.fullmatch(r"[0-9]{1,7}", requested) else 1
+    number = min(max(number, 1), pages)
+    start = (number - 1) * NAME_LIMIT
+    return {"cards": cards[start:start + NAME_LIMIT], "total": total, "number": number,
+            "pages": pages, "first": start + 1 if total else 0, "last": min(start + NAME_LIMIT, total)}
 
 
 @lru_cache(maxsize=1)
@@ -85,7 +114,7 @@ def published_snapshot(version: str) -> dict:
     if not network_digest:
         return snapshot
     contacts = load_snapshot_version(container, network_digest)["users"]
-    return {**snapshot, "users": merge_network_contacts(snapshot["users"], contacts)}
+    return {**snapshot, "users": merge_network_contacts(snapshot["users"], [_pilot_contact(c) for c in contacts])}
 
 
 def _manifest() -> str:
@@ -100,8 +129,12 @@ def published_version() -> str:
 def _index(version: str) -> dict[str, list[dict]]:
     by_name = {}
     for member in published_snapshot(version)["users"]:
-        if card := _profile(member):
+        if card := directory_card(member):
             by_name.setdefault(normalize(card["name"]), []).append(card)
+    for cards in by_name.values():
+        if len(cards) > 1:
+            cards.sort(key=lambda card: (card["source"], card["company"], card["role"],
+                                         card["location"], card["linkedin"]))
     return by_name
 
 
@@ -129,8 +162,8 @@ def find_members(name: str) -> list[dict]:
     version = published_version()
     index = _index(version)
     exact = index.get(query, [])
-    if len(exact) >= NAME_LIMIT or sum(character.isalpha() for character in query) < 2:
-        return exact[:NAME_LIMIT]
+    if sum(character.isalpha() for character in query) < 2:
+        return exact
 
     terms = _name_terms(query)
     same_name, whole_words, prefixes = [], [], []
@@ -147,4 +180,4 @@ def find_members(name: str) -> list[dict]:
             whole_words.extend(index[candidate])
         else:
             prefixes.extend(index[candidate])
-    return (exact + same_name + whole_words + prefixes)[:NAME_LIMIT]
+    return exact + same_name + whole_words + prefixes
