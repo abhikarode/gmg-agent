@@ -14,14 +14,19 @@ from mcp.shared.exceptions import MCPError
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
 
+from .usage import PARTNER_TOOL_NAME, PartnerUsage
+
 RESOURCE = "http://127.0.0.1:8766/mcp"
 ISSUER = "https://issuer.example.org/"
 READ_SCOPE = "gmg:mcp:read"
+_PARTNER_SCOPES = frozenset({READ_SCOPE, "gmg:partner:read"})
 _MEMBER_SCOPES = frozenset({READ_SCOPE, "gmg:member:read"})
 _MEMBER_TOOL = types.Tool(
     name="gmg_member_fixture",
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
 )
+_PARTNER_TOOL = types.Tool(name=PARTNER_TOOL_NAME, input_schema=_MEMBER_TOOL.input_schema)
+_PARTNER_FIXTURE = {"fixture_id": "partner-demo"}
 _MEMBER_FIXTURE = {"schema_version": 1, "fixture_id": "member-demo", "visibility": "members"}
 
 
@@ -65,8 +70,9 @@ def create_protected_app(
     lookup: Callable[[str], TokenRecord | None],
     *,
     roster: Mapping[str, bool] | None = None,
+    usage: PartnerUsage | None = None,
 ) -> Starlette:
-    """Create the local ASGI app with a live roster of synthetic members."""
+    """Create the local ASGI app with synthetic member and partner access."""
     def has_member_access() -> bool:
         token = get_access_token()
         return (
@@ -78,10 +84,37 @@ def create_protected_app(
             and roster.get(token.subject) is True
         )
 
+    def partner_tenant(usage: PartnerUsage) -> str | None:
+        token = get_access_token()
+        if (
+            token is not None
+            and token.subject is not None
+            and (token.claims or {}).get("principal_kind") == "partner"
+            and _PARTNER_SCOPES.issubset(token.scopes)
+        ):
+            return usage.tenant_for(token.subject)
+        return None
+
     async def list_tools(ctx, params):
-        return types.ListToolsResult(tools=[_MEMBER_TOOL] if has_member_access() else [])
+        tools = [_MEMBER_TOOL] if has_member_access() else []
+        if usage is not None and partner_tenant(usage) is not None and usage.enabled:
+            tools.append(_PARTNER_TOOL)
+        return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx, params):
+        if params.name == PARTNER_TOOL_NAME:
+            outcome = "ACCESS_DENIED"
+            if usage is not None:
+                tenant = partner_tenant(usage)
+                if tenant is not None:
+                    outcome = usage.record_call(tenant, has_arguments=bool(params.arguments))
+            if outcome != "SUCCESS":
+                return types.CallToolResult(is_error=True, content=[types.TextContent(text=outcome)])
+            return types.CallToolResult(
+                is_error=False,
+                structured_content=_PARTNER_FIXTURE,
+                content=[types.TextContent(text=json.dumps(_PARTNER_FIXTURE))],
+            )
         if params.name != _MEMBER_TOOL.name:
             raise MCPError(types.INVALID_PARAMS, "Unknown tool")
         if not has_member_access():
