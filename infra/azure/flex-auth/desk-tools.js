@@ -106,7 +106,9 @@ if (peopleSearch) {
             ["", "anywhere", "कुठेही", custom].includes(place.value.trim().toLowerCase());
         hint.hidden = !invalidPlace;
         place.setCustomValidity(invalidPlace ? hint.textContent : "");
-        submit.disabled = invalidPlace || Array.from(need.value.trim()).length < need.minLength;
+        const text = need.value.trim();
+        const shortTopic = /^(ai|scm)$/i.test(text);
+        submit.disabled = invalidPlace || (!shortTopic && Array.from(text).length < 8);
     };
     need.addEventListener("input", updateSubmit);
     place.addEventListener("input", updateSubmit);

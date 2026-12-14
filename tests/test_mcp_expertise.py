@@ -20,11 +20,14 @@ LOCAL = {
 LOCAL_CARD = {
     "name": "Local Example", "role": "Machine Learning Engineer", "organization": "Sample Lab",
     "location": "Oakland, CA", "linkedin": "https://www.linkedin.com/in/local-example",
+    "matched_on": "Machine Learning Engineer at Sample Lab",
+    "match_type": "related",
 }
 ACCOUNTANT = {
     **SAM, "current-city": "San Jose", "work_experiences": [{"designation": "Tax Accountant"}],
 }
-ACCOUNTANT_CARD = {"name": "Sam Example", "role": "Tax Accountant", "organization": "", "location": "San Jose"}
+ACCOUNTANT_CARD = {"name": "Sam Example", "role": "Tax Accountant", "organization": "", "location": "San Jose",
+                   "matched_on": "Tax Accountant"}
 
 
 class ExpertiseTest(DirectoryClient, unittest.TestCase):
@@ -41,7 +44,7 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
         with self.client(lambda: rows) as client, patch("people_match.recommend", side_effect=OSError) as provider:
             self.check_available(client)
             query = {"need": "artificial intelligence", "location": "Bay Area"}
-            self.assert_cards(self.call(client, query, EXPERTISE), [LOCAL_CARD])
+            self.assert_cards(self.call(client, query, EXPERTISE), [LOCAL_CARD], located=True)
             self.assert_cards(self.call(client, {"name": "Local"}), [])
             provider.assert_not_called()
 
@@ -52,7 +55,7 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
             for need in ("मला हिशेब आणि करासाठी मदत हवी आहे", "हिशेब", "करासाठी", "लेखांकन"):
                 with self.subTest(need=need):
                     self.assert_cards(self.call(client, {"need": need, "location": "Bay Area"}, EXPERTISE),
-                                      [ACCOUNTANT_CARD])
+                                      [ACCOUNTANT_CARD], located=True)
             for need in ("हिसेबब", "accoutnant", "marine biologist"):
                 self.assert_cards(self.call(client, {"need": need}, EXPERTISE), [])
 
@@ -62,7 +65,8 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
             self.check_available(client)
             for args in ({}, {"need": ""}, {"need": " "}, {"need": 1}, {"need": "x" * 501},
                          {"need": "AI", "location": "x" * 91}, {"need": "AI", "location": None},
-                         {"need": "AI", "member": "other"}):
+                         {"need": "AI", "member": "other"}, {"need":"AI", "page":True},
+                         {"need":"AI", "page":"2"}, {"need":"AI", "page":0}):
                 with self.subTest(args=args):
                     self.assert_error(self.call(client, args, EXPERTISE), "INVALID_ARGUMENTS")
             self.roster.clear()
@@ -73,13 +77,32 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
             self.assert_error(self.call(client, {"need": "AI"}, EXPERTISE), "ACCESS_DENIED")
         reader.assert_not_called()
 
-    def test_boundaries_and_five_results(self):
-        rows = [{**ACCOUNTANT, "name": f"Accountant {i}"} for i in range(8)]
+    def test_boundaries_and_full_pagination(self):
+        rows = [{**ACCOUNTANT, "name": f"Accountant {i}"} for i in range(22)]
         with self.client(lambda: rows) as client:
             self.check_available(client)
-            self.assert_cards(self.call(client, {"need": "x" * 500, "location": "y" * 90}, EXPERTISE), [])
-            self.assert_cards(self.call(client, {"need": "accountant"}, EXPERTISE),
-                              [{**ACCOUNTANT_CARD, "name": f"Accountant {i}"} for i in range(5)])
+            self.assert_cards(self.call(client, {"need": "x" * 500, "location": "y" * 90}, EXPERTISE), [], located=True)
+            for page, start, end in ((1, 0, 10), (2, 10, 20), (3, 20, 22)):
+                self.assert_cards(self.call(client, {"need": "accountant", "page": page}, EXPERTISE),
+                                  [{**ACCOUNTANT_CARD, "name": f"Accountant {i}"} for i in range(start, end)],
+                                  total=22, page=page)
+            self.assert_error(self.call(client, {"need":"accountant", "page":4}, EXPERTISE), "PAGE_OUT_OF_RANGE")
+
+    def test_same_bay_area_matches_for_expanded_and_short_forms(self):
+        rows = [{**LOCAL, "name": title, "Specialization": title, "work_experiences": []}
+                for title in ("AI Engineer", "Artificial intelligence", "Business Intelligence",
+                              "Supply Chain Planner", "Procurement", "Logistics", "Retail Management")]
+        with self.client(lambda: rows) as client:
+            for phrases, names in [
+                (("AI", "artificial intelligence", "AI/ML"), ["AI Engineer", "Artificial intelligence"]),
+                (("supply chain management", "SCM", "supply chain"), ["Supply Chain Planner", "Procurement", "Logistics"]),
+            ]:
+                for phrase in phrases:
+                    result = self.call(client, {"need": phrase, "location":"Bay Area"}, EXPERTISE)["structuredContent"]
+                    self.assertEqual([r["name"] for r in result["members"]], names)
+                    self.assertEqual(result["total"], len(names))
+                    if phrase == "SCM":
+                        self.assertEqual([r["match_type"] for r in result["members"]], ["direct", "related", "related"])
 
     def test_namesakes_are_never_joined_by_display_name(self):
         other = {**ACCOUNTANT, "name": LOCAL["name"], "current-city": LOCAL["current-city"]}

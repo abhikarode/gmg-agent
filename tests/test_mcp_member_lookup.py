@@ -51,9 +51,13 @@ class DirectoryClient:
     def assert_error(self, result, code):
         self.assertEqual(result, {"isError": True, "content": [{"type": "text", "text": code}]})
 
-    def assert_cards(self, result, expected):
+    def assert_cards(self, result, expected, *, total=None, page=1, located=False):
         self.assertIs(result["isError"], False)
-        payload = {"ranking": "directory", "members": expected}
+        total = len(expected) if total is None else total
+        payload = {"ranking": "directory", "members": [{"source": "GMG website", **card} for card in expected],
+                   "total": total, "page": page, "page_size": 10, "next_page": page+1 if page*10 < total else None}
+        if located:
+            payload["coverage"] = "Only profiles with a matching recorded location are included. Contacts without locations are excluded."
         self.assertEqual(result["structuredContent"], payload)
         (item,) = result["content"]
         self.assertEqual(item["type"], "text")
@@ -101,11 +105,12 @@ class MemberLookupTest(DirectoryClient, unittest.TestCase):
                      {**SAM, "visible_to_members": 1}, {**SAM, "visible_to_members": "yes"}])
         local = {**SAM_CARD, "organization": "A", "role": "Advisor", "location": "Oakland, CA, US"}
         expected = [
-            {**SAM_CARD, "location": "CA, US"},
             {**local, "location": "Fremont, CA, US"},
             {**local, "linkedin": "https://www.linkedin.com/in/a"},
             {**local, "linkedin": "https://www.linkedin.com/in/b"},
             {**local, "role": "Editor"},
+            {**local, "organization": "Z", "role": "Senior"},
+            {**SAM_CARD, "location": "CA, US", "organization": "unrelated"},
         ]
         for order in (rows, rows[::-1]):
             with self.client(lambda: iter(order)) as client:
@@ -116,6 +121,18 @@ class MemberLookupTest(DirectoryClient, unittest.TestCase):
                                   {**SAM, "profile_url_linkedin": "https://linkedin.com/in/%2e%2e"}]) as client:
             self.assert_cards(self.call(client, {"name": "private@example.org"}), [])
             self.assert_cards(self.call(client, {"name": SAM["name"]}), [SAM_CARD])
+
+    def test_exact_name_pages_reauthorize_and_reject_invalid_page(self):
+        reader = Mock(return_value=[{**SAM, "current-city": f"City {n:02d}"} for n in range(11)])
+        with self.client(reader) as client:
+            for page in (0, -1, 1.5, True, "1", None, 100001):
+                self.assert_error(self.call(client, {"name": SAM["name"], "page": page}), "INVALID_ARGUMENTS")
+            reader.assert_not_called()
+            args = {"name": SAM["name"], "page": 2}
+            self.assert_cards(self.call(client, args), [{**SAM_CARD, "location":"City 10"}], total=11, page=2)
+            self.roster.clear()
+            self.assert_error(self.call(client, args), "ACCESS_DENIED")
+            reader.assert_called_once()
 
     def test_denials_do_not_disclose_names_or_query_directory(self):
         reader = Mock(return_value=[SAM])

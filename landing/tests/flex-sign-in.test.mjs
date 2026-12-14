@@ -349,6 +349,11 @@ async function testLocationChanges(page) {
   const find = page.getByRole("button", { name: "Find matches" });
   assert.equal(await need.getAttribute("placeholder"), null);
   assert.equal(await find.isDisabled(), true);
+  for (const topic of ["AI", "scm"]) {
+    await need.fill(topic);
+    assert.equal(await find.isEnabled(), true);
+    assert.equal(await need.evaluate(field => field.checkValidity()), true);
+  }
   await need.fill("  short   ");
   assert.equal(await find.isDisabled(), true);
   await page.getByRole("button", { name: "Startup funding" }).click();

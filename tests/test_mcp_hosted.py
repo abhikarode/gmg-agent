@@ -214,10 +214,38 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(self.c.post("/revoke",data={"token": token, "client_id":self.client_id}).status_code,200)
         self.assertEqual(self.rpc(token).status_code,401)
 
-    def test_live_projection_excludes_nonmembers_and_hidden_profiles(self):
+    def test_search_visibility_is_separate_from_caller_eligibility(self):
         source = Roster(None)
-        rows = [{"unique_profile_id": mid, "name":"Test Person"} for mid in ("A","B","C")]
+        rows = [{"unique_profile_id": mid, "name":"Profile "+mid, "profile_url_linkedin":"linkedin.com/in/"+mid}
+                for mid in ("a","b","c")]
         rows[1]["visible_to_members"] = False
-        with patch.object(source, "entries", return_value={"1":"A","2":"B"}), \
-                patch("gmg_mcp.hosted.load_snapshot_version",return_value={"users":rows}):
-            self.assertEqual(len(source.directory("snapshot","roster").find_member("Test Person")),1)
+        contacts = [{"unique_profile_id":"gmg-directory:linkedin:in/"+mid, "name":"Profile "+mid,
+                     "profile_url_linkedin":"https://www.linkedin.com/in/"+mid+"/",
+                     "_gmg_connection_source":"private donor name", "phone":"555-555-0123",
+                     "_gmg_linkedin_work":{"company":"Fixture Ltd", "designation":"Wrong Title"}}
+                    for mid in ("a","b","d","e")]
+        contacts[-1]["visible_to_members"] = False
+        sets = {"snapshot":rows, "contacts":contacts}
+        with patch.object(source, "entries", return_value={"1":"a","2":"b"}), \
+                patch("gmg_mcp.hosted.observe_manifest",return_value=({"roster_sha256":"roster"}, "etag")), \
+                patch("gmg_mcp.hosted.load_snapshot_version",side_effect=lambda _, v: {"users":sets[v]}) as fetch, \
+                patch.dict("os.environ", {"GMG_FLEX_NETWORK_PILOT_SHA256":"contacts"}), \
+                patch("gmg_mcp.hosted.expertise_entries",return_value=()) as topics:
+            directory = source.directory("snapshot","roster")
+            self.assertEqual(len(directory.find_member("Profile a")), 1)
+            self.assertEqual(directory.find_member("Profile a")[0]["organization"], "Fixture Ltd")
+            self.assertEqual(directory.find_member("Profile b"), [])
+            self.assertEqual(directory.find_member("Profile e"), [])
+            self.assertIsNone(source.current("3", digest("c")))
+            self.assertIsNone(source.current("4", digest(contacts[2]["unique_profile_id"])))
+            self.assertEqual(directory.find_member("Profile d"), [{
+                "name":"Profile d","source":"LinkedIn contact","organization":"Fixture Ltd",
+                "role":"","location":"","linkedin":"https://www.linkedin.com/in/d"}])
+            self.assertEqual(directory.find_expertise("Fixture Ltd", "Bay Area", 0)[1], 0)
+            self.assertEqual(directory.find_expertise("AI", "", 0)[1], 0)
+            topics.return_value = ((digest("c"), ("Artificial intelligence and machine learning",)),)
+            updated = source.directory("snapshot","roster")
+            self.assertEqual(updated.find_expertise("AI", "", 0)[0][0]["name"], "Profile c")
+            self.assertEqual(fetch.call_count, 2)
+            with patch.dict("os.environ", {"GMG_FLEX_NETWORK_PILOT_SHA256":""}):
+                self.assertEqual(source.directory("snapshot","roster").find_member("Profile d"), [])

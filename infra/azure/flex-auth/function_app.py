@@ -732,17 +732,20 @@ def desk_tool(tool):
             if posting:
                 need = request.form.get("need", "").strip()
                 place = request.form.get("place", "").strip()
-                if not 8 <= len(need) <= 600 or len(place) > 90:
-                    return desk_page(status=400, **details, tool_error="Describe your need in 8 to 600 characters and use a location of up to 90 characters.")
+                if (need.casefold() not in {"ai", "scm"} and not 8 <= len(need) <= 600) or len(place) > 90:
+                    return desk_page(status=400, **details, tool_error="Enter AI, SCM or a description of 8 to 600 characters and a location of up to 90 characters.")
                 if (request.form.get("place_preset") == "__custom__"
                         and place.casefold() in ("", "anywhere", "कुठेही", "__custom__")):
                     return desk_page(status=400, **details, tool_query=need, people_place=place,
                                      people_custom=True, tool_error="Other location requires a specific place.")
                 if place.casefold() in ("anywhere", "कुठेही"):
                     place = ""
-                from desk_tools import find_people
+                from desk_tools import directory_topic_page, find_people
 
                 details.update(tool_query=need, people_place=place)
+                if topic := directory_topic_page(need, place, request.form.get("page", "")):
+                    matches, page = topic
+                    return desk_page(**details, people_matches=matches, people_page=page)
                 matches, engine = find_people(need, place)
                 details["people_matches"] = matches
                 if matches.ranking == "model" and engine == MODEL_LABEL:

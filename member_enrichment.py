@@ -155,6 +155,42 @@ def _directory_text(value: object) -> str:
     return "" if re.search(r"[\\\x60*_\[\]#]", text) else " ".join(text.split())
 
 
+def _pilot_contact(contact: dict) -> dict:
+    """Keep only fields safe for search before matching contacts to website profiles.
+
+    Titles in the connections file cannot be reliably joined to people. They
+    must not become a website profile's fallback or ranking evidence.
+    """
+    work = contact.get("_gmg_linkedin_work")
+    company = public_work_text(work.get("company")) if isinstance(work, dict) else ""
+    return {
+        "name": public_work_text(contact.get("name")),
+        "profile_url_linkedin": contact.get("profile_url_linkedin"),
+        "unique_profile_id": contact.get("unique_profile_id"),
+        "_gmg_connection_source": LINKEDIN_CONNECTION_SOURCE,
+        "_gmg_linkedin_work": {"company": company} if company else {},
+    }
+
+
+def visible_directory(users: list[dict], contacts: list[dict]) -> list[dict]:
+    """Build the shared search view from trusted snapshots, independent of sign-in."""
+    members = [user for user in users if user.get("visible_to_members", True) is True]
+    if not contacts:
+        return members
+    # A hidden profile may also be present in the independently published network.
+    # Suppress that contact even if names or profile URL formatting differ.
+    hidden_links = {
+        linkedin_path(user.get("profile_url_linkedin"))
+        for user in users if user.get("visible_to_members", True) is not True
+    }
+    projected = [
+        _pilot_contact(contact) for contact in contacts
+        if contact.get("visible_to_members", True) is True
+        and (not hidden_links or linkedin_path(contact.get("profile_url_linkedin")) not in hidden_links)
+    ]
+    return merge_network_contacts(members, projected)
+
+
 def merge_network_contacts(members: list[dict], contacts: list[dict]) -> list[dict]:
     """Merge search records by LinkedIn URL and preserve every roster entry."""
     links = defaultdict(list)

@@ -50,18 +50,19 @@
 </ul>
 {% endmacro %}
 
-{% macro paged(results, action, field, query) %}
+{% macro paged(results, action, field, query, expertise=false, place='') %}
   <div id="directory-results" class="results-count" role="status" tabindex="-1">
     <strong>Showing {{ results.first }}–{{ results.last }} of {{ results.total }}</strong>
     {% if results.pages > 1 %}<span>Page {{ results.number }} of {{ results.pages }}</span>{% endif %}
   </div>
-  {{ cards(results.cards) }}
+  {{ cards(results.cards, expertise=expertise) }}
   {% if results.pages > 1 %}
     <nav class="results-pages" aria-label="Search result pages">
       {% for page, label in [(results.number - 1, 'Previous'), (results.number + 1, 'Next')] %}
         {% if 1 <= page <= results.pages %}
           <form method="post" action="{{ action }}#directory-results" data-pending="Loading page {{ page }}…">
             <input type="hidden" name="{{ field }}" value="{{ query }}">
+            {% if expertise %}<input type="hidden" name="place" value="{{ place }}">{% endif %}
             <input type="hidden" name="page" value="{{ page }}">
             <button class="{{ 'quiet' if page < results.number else 'action' }}">{{ label }}</button>
           </form>

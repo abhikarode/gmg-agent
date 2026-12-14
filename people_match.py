@@ -10,7 +10,7 @@ from typing import Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from member_enrichment import (
-    LINKEDIN_CONNECTION_SOURCE, location_filter,
+    BAY_AREA_PLACES, LINKEDIN_CONNECTION_SOURCE, location_filter,
     directory_location, directory_source, directory_work, linkedin_path, missing, normalize,
     official_evidence_url, public_work_text,
 )
@@ -34,11 +34,36 @@ AI_TOPIC_QUERY = re.compile(
 DIRECTORY_SYNONYMS = (
     (r"हिशेब|लेखांकन|करासाठी|\b(?:books and taxes|tax returns?)\b",
      ("accountant", "tax accountant", "bookkeeping", "tax preparation")),
-    (r"कृत्रिम\s+बुद्धिमत्ता|\bartificial intelligence\b|\bai\b",
-     ("artificial intelligence", "machine learning")),
     (r"सॉफ्टवेअर\s+(?:इंजिनिअर|अभियंता)|\bsoftware engineer(?:ing|s)?\b",
      ("software engineer", "software developer", "software engineering")),
 )
+
+# Require whole phrases in one field. A shared noun such as "intelligence",
+# "chain" or "learning" does not establish relevant experience.
+TOPIC_DIRECT = {
+    "ai": re.compile(r"(?<![\w.])(?:ai|a\.i\.?|artificial[- ]intelligence|कृत्रिम बुद्धिमत्ता|एआय)(?!\w)"),
+    "supply_chain": re.compile(r"(?<!\w)(?:supply[- ‐–]chains?|scm|पुरवठा साखळी)(?!\w)"),
+}
+TOPIC_RELATED = {
+    "ai": re.compile(r"(?<![\w.])(?:ml|machine[- ]learning|deep[- ]learning|genai|llms?|"
+                     r"large[- ]language[- ]models?|मशीन लर्निंग)(?!\w)"),
+    "supply_chain": re.compile(r"(?<!\w)(?:logistics|procurement|लॉजिस्टिक्स)(?!\w)"),
+}
+TOPIC_PLACES = {city: city.title() for city in BAY_AREA_PLACES}
+TOPIC_PLACES.update({"sf bay area": "Bay Area", "san francisco bay area": "Bay Area",
+                     "greater san francisco bay area": "Bay Area"})
+TOPIC_PLACES.update({alias: city.title() for city, aliases in PLACE_ALIASES.items()
+                     for alias in (city, *aliases)})
+TOPIC_PLACE = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(TOPIC_PLACES, key=len, reverse=True)))
+                         + r")(?!\w)")
+TOPIC_WORDS = frozenset((
+    "use gmg desk community check find show list me please looking search know about based around near "
+    "professionals professional experts expert expertise skills skilled experienced experience specialists "
+    "specialist mentors mentor members member people working work works are which i want you do "
+    "मला तज्ञ तज्ज्ञ कोण आहेत शोधा मध्ये मधील आणि मदत हवी आहे"
+).split()) | STOP
+
+
 STARTUP_FUNDING_QUERY = re.compile(
     r"\bstart[- ]?ups?\s+(?:funding|fund[- ]?raising|financing|capital)\b"
     r"|\b(?:funding|fund[- ]?raising|financing|capital)\s+for\s+(?:(?:my|a|our)\s+)?start[- ]?ups?\b"
@@ -103,12 +128,33 @@ class Evidence:
     source: str
     tokens: frozenset[str]
     url: str | None = None
+    # For work records only the designation is evidence of a person's skill.
+    # Keep the employer in text for general directory and company queries.
+    designation: str | None = None
 
 
 @dataclass(frozen=True)
 class Candidate:
     member: dict
     evidence: list[Evidence]
+    match_type: str = ""
+
+
+def expertise_topic(need: str) -> str:
+    """Recognize broad requests only. Keep specifics like AI governance with the planner."""
+    text = TOPIC_PLACE.sub(" ", normalize(need))
+    for topic, pattern in TOPIC_DIRECT.items():
+        remainder, count = pattern.subn(" ", text)
+        if not count:
+            continue
+        if topic == "ai":
+            remainder = re.sub(r"\b(?:machine[- ]learning|ml)\b", " ", remainder)
+        else:
+            remainder = re.sub(r"\b(?:management|procurement|logistics)\b|व्यवस्थापन", " ", remainder)
+        words = set(re.sub(r"[^\w\u0900-\u097f]+", " ", remainder).split())
+        if words <= TOPIC_WORDS:
+            return topic
+    return ""
 
 
 def tokens(value: str) -> frozenset[str]:
@@ -165,22 +211,30 @@ class PeopleIndex:
             if isinstance(city, str) and not missing(city):
                 self.cities.setdefault(normalize(city), city)
             evidence: dict[str, str] = {}
+            designations: dict[str, str] = {}
             for work in (member.get("work_experiences") or [])[:10]:
                 detail = work_display(work)
                 if detail:
                     evidence.setdefault(detail, directory_source(member))
+                    designations.setdefault(detail, public_work_text(work.get("designation")))
+            work = member.get("_gmg_linkedin_work") or {}
+            exported = work_display(work)
+            if exported:
+                designations.setdefault(exported, public_work_text(work.get("designation")))
             specialty = public_work_text(member.get("Specialization"))
             if specialty:
                 evidence.setdefault(specialty, "GMG website")
+                designations.pop(specialty, None)
             for topic in member.get("_gmg_member_expertise") or ():
                 evidence.setdefault(topic, "Member-reported expertise")
-            exported = work_display(member.get("_gmg_linkedin_work") or {})
+                designations.pop(topic, None)
             if exported:
                 evidence.setdefault(exported, LINKEDIN_CONNECTION_SOURCE)
             profile_summary = public_work_text(member.get("_gmg_linkedin_profile_summary"))
             if profile_summary:
                 evidence.setdefault(profile_summary, "LinkedIn profile")
-            fields = [Evidence(value, source, tokens(value)) for value, source in evidence.items()]
+            fields = [Evidence(value, source, tokens(value), designation=designations.get(value))
+                      for value, source in evidence.items()]
             bio = member.get("_gmg_professional_evidence")
             if bio:
                 fields.append(Evidence(bio["text"], bio["source"], tokens(bio["text"]), bio["url"]))
@@ -250,10 +304,40 @@ class PeopleIndex:
         found.sort(key=lambda item: item[0], reverse=True)
         return [member for _, member in found[:limit]]
 
-    def suggest(self, need: str, chosen_place: str, model: str) -> MatchResponse:
-        """Use recorded expertise and known language variants when the planner is unavailable."""
-        place = self.directory_place(chosen_place, need)
+    def _topic_candidates(self, topic: str, place: str) -> list[Candidate]:
+        matches_place = location_filter(place) if place else None
+        direct, related = TOPIC_DIRECT[topic], TOPIC_RELATED[topic]
+        found = []
+        for candidate in self.entries:
+            if matches_place and not matches_place(candidate.member):
+                continue
+            scored = []
+            for field in candidate.evidence:
+                text = normalize(field.text if field.designation is None else field.designation)
+                if field.designation is not None or field.source == "LinkedIn profile":
+                    # Some titles already include an employer, e.g. Accountant at Example AI.
+                    text = text.partition(" at ")[0]
+                exact = bool(direct.search(text))
+                if exact or related.search(text):
+                    scored.append(((exact, field.source == "Member-reported expertise"), field))
+            if scored:
+                scored.sort(key=lambda item: item[0], reverse=True)
+                fields = [field for _, field in scored[:3]]
+                kind = "direct" if scored[0][0][0] else "related"
+                found.append(((scored[0][0], len(fields)), Candidate(candidate.member, fields, kind)))
+        # Stable ties keep the directory snapshot order across clients and pages.
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [candidate for _, candidate in found]
+
+    def directory_candidates(self, need: str, chosen_place: str) -> tuple[str, list[Candidate]]:
+        """Return the full ordered result so clients can page before applying display limits."""
         query = normalize(need)
+        topic = expertise_topic(query)
+        if topic and not chosen_place and (match := TOPIC_PLACE.search(query)):
+            chosen_place = TOPIC_PLACES[match.group()]
+        place = self.directory_place(chosen_place, need)
+        if topic:
+            return place, self._topic_candidates(topic, place)
         startup_funding = bool(STARTUP_FUNDING_QUERY.search(query))
         if startup_funding:
             terms = list(STARTUP_FUNDING_TERMS)
@@ -262,8 +346,12 @@ class PeopleIndex:
             for pattern, aliases in DIRECTORY_SYNONYMS:
                 if re.search(pattern, query):
                     terms.extend(aliases)
-        candidates = self.retrieve(terms, place, limit=MAX_RESULTS, require_phrase=startup_funding)
-        return MatchResponse(members=[_result(candidate, candidate.evidence[0]) for candidate in candidates],
+        return place, self.retrieve(terms, place, limit=len(self.entries), require_phrase=startup_funding)
+
+    def suggest(self, need: str, chosen_place: str, model: str) -> MatchResponse:
+        """Use recorded expertise and known language variants when the planner is unavailable."""
+        place, candidates = self.directory_candidates(need, chosen_place)
+        return MatchResponse(members=[_result(candidate, candidate.evidence[0]) for candidate in candidates[:MAX_RESULTS]],
                              place=place, ranking="directory", model=model)
 
 

@@ -1,6 +1,6 @@
 # GMG Community Desk
 
-Ask your agent to find a GMG member by full name, look for expertise in English or Marathi,
+Ask your agent to find a GMG website profile or LinkedIn contact by full name, look for expertise in English or Marathi,
 or explore GMG programs and upcoming events. Try “Who in the Bay Area knows startup funding?”
 or “पुण्यात हिशेब आणि करासाठी कोण मदत करू शकेल?”
 
@@ -43,6 +43,10 @@ the destination. Never paste login codes, passwords or tokens into a chat or plu
   Direct connections supply tools only. Support in Dot, Dots and Muse has not been verified.
 
 ## Keep access private
+
+Name and expertise searches return up to ten records per page. Ask for the next page to see
+more. Location filters include only recorded places. The LinkedIn contacts import provides
+companies and links but lacks reliable titles and locations.
 
 Only run targeted searches at a member's request. Do not use background polling or bulk
 directory collection. The read-only connection cannot send messages or register anyone.

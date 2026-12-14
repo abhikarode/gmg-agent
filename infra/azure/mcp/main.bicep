@@ -8,6 +8,8 @@ param name string = 'gmg-mcp-4dbcc4d1'
 param location string = 'westus3'
 param storageName string = 'gmgmcp4dbcc4d1'
 param directoryStorageName string = 'gmgujy3crg6ebuus'
+@description('Use the same network snapshot as the Desk. Pass an empty string when disabled.')
+param networkSnapshot string
 
 @description('Keep false for scale-to-zero. True reserves one HTTP instance for a short benchmark only.')
 param warm bool = false
@@ -149,6 +151,15 @@ resource directoryReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   }
 }
 
+module expertiseReader 'expertise-reader.bicep' = {
+  name: 'gmg-mcp-expertise-reader'
+  params: {
+    workerName: identity.name
+    directoryStorageName: directoryStorage.name
+  }
+  dependsOn: [identity]
+}
+
 resource deskConsentAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: consent
   name: guid(consent.id, deskPrincipalId, 'desk-consent-contributor')
@@ -220,6 +231,8 @@ resource worker 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'GMG_MCP_STORAGE', value: storage.properties.primaryEndpoints.blob }
         { name: 'GMG_MCP_DESK', value: 'https://gmg-agent-auth-flex-4dbcc4d1.azurewebsites.net' }
         { name: 'GMG_BLOB_ACCOUNT_URL', value: directoryStorage.properties.primaryEndpoints.blob }
+        { name: 'GMG_FLEX_NETWORK_PILOT_SHA256', value: networkSnapshot }
+        { name: 'GMG_EXPERTISE_TABLE_URL', value: directoryStorage.properties.primaryEndpoints.table }
         { name: 'GMG_MCP_DAILY', value: string(dailyLimit) }
         { name: 'GMG_MCP_MEMBER_DAILY', value: string(memberDailyLimit) }
         { name: 'GMG_MCP_MONTHLY', value: string(monthlyLimit) }
@@ -231,6 +244,7 @@ resource worker 'Microsoft.Web/sites@2024-04-01' = {
     retention
     hostStorageAccess
     directoryReader
+    expertiseReader
     deskConsentAccess
   ]
 }

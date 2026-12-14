@@ -12,8 +12,8 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from directory_snapshot import reader_manifest, load_snapshot_version, snapshot_container
 from member_enrichment import (
-    LINKEDIN_CONNECTION_SOURCE, directory_location, directory_source, directory_work,
-    linkedin_path, merge_network_contacts, normalize, public_work_text,
+    directory_location, directory_source, directory_work, linkedin_path, normalize,
+    public_work_text, visible_directory,
 )
 
 PREVIOUS_DESK_COOKIE = "__Host-gmg-flex-desk"
@@ -78,23 +78,6 @@ def directory_card(member: dict) -> dict | None:
     return card
 
 
-def _pilot_contact(contact: dict) -> dict:
-    """The connections file's title column cannot be reliably joined to people.
-
-    Project only permitted search fields *before* the URL merge, so a suspect
-    title cannot become a website profile's fallback or ranking evidence.
-    """
-    work = contact.get("_gmg_linkedin_work") or {}
-    company = public_work_text(work.get("company"))
-    return {
-        "name": public_work_text(contact.get("name")),
-        "profile_url_linkedin": contact.get("profile_url_linkedin"),
-        "unique_profile_id": contact.get("unique_profile_id"),
-        "_gmg_connection_source": LINKEDIN_CONNECTION_SOURCE,
-        "_gmg_linkedin_work": {"company": company} if company else {},
-    }
-
-
 def result_page(cards: list[dict], requested: str) -> dict:
     """Page the authorized matches only. Never accept a client-supplied result list."""
     total = len(cards)
@@ -111,10 +94,8 @@ def published_snapshot(version: str) -> dict:
     container = snapshot_container(os.getenv("GMG_BLOB_CONNECTION_STRING"))
     snapshot = load_snapshot_version(container, version)
     network_digest = os.getenv("GMG_FLEX_NETWORK_PILOT_SHA256")
-    if not network_digest:
-        return snapshot
-    contacts = load_snapshot_version(container, network_digest)["users"]
-    return {**snapshot, "users": merge_network_contacts(snapshot["users"], [_pilot_contact(c) for c in contacts])}
+    contacts = load_snapshot_version(container, network_digest)["users"] if network_digest else []
+    return {**snapshot, "users": visible_directory(snapshot["users"], contacts)}
 
 
 def _manifest() -> str:

@@ -695,6 +695,63 @@ class FlexDeskTest(unittest.TestCase):
             self.assertIn(b"Unrelated Employee", self.post("/api/desk/ask", {
                 "question": "Who works at University of Edinburgh?"}).data)
 
+    def test_people_topic_pages_use_shared_directory_and_preserve_location(self):
+        import desk_tools
+        from people_match import _result
+
+        self.callback()
+        fixture = {"users": [
+            *[{"name": f"Example Scientist {i:02}", "current-city": "San Jose",
+               "work_experiences": [{"designation": "AI Engineer" if i % 2 else "Machine Learning Engineer"}]}
+              for i in range(12)],
+            {"name": "Outside Region", "current-city": "Los Angeles", "Specialization": "AI"},
+            {"name": "Unknown City", "Specialization": "Supply Chain Management"},
+            {"name": "Example Planner", "current-city": "Fremont", "Specialization": "Supply Chain"},
+            {"name": "Example Buyer", "current-city": "Oakland", "Specialization": "Procurement"},
+        ]}
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "published_version", return_value="topic-fixture"), \
+                patch.object(desk_tools, "published_snapshot", return_value=fixture), \
+                patch.object(desk_tools, "_directory_topics", return_value=()), \
+                patch.object(desk_tools, "_agent", side_effect=AssertionError("unexpected model call")), \
+                patch("people_match._result", wraps=_result) as project:
+            def search(need, page):
+                project.reset_mock()
+                response = self.post("/api/desk/people", {"need": need, "place": "Bay Area", "page": page})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                body = response.get_data(as_text=True)
+                self.assertIn("Matched using the GMG directory", body)
+                self.assertNotIn("Outside Region", body)
+                self.assertNotIn("Unknown City", body)
+                return body
+
+            for query in ("AI", "artificial intelligence"):
+                first = search(query, "1")
+                self.assertIn("Showing 1–10 of 12", first)
+                self.assertIn('name="place" value="Bay Area"', first)
+                self.assertIn(f'name="need" value="{query}"', first)
+                self.assertIn('name="page" value="2"', first)
+                self.assertIn('action="/api/desk/people#directory-results"', first)
+                self.assertEqual(first.count('class="member-profile"'), 10)
+                self.assertEqual(project.call_count, 10)
+                last = search(query, "2")
+                self.assertIn("Showing 11–12 of 12", last)
+                self.assertIn('name="page" value="1"', last)
+                self.assertEqual(project.call_count, 2)
+                self.assertEqual(len(set(re.findall(r"Example Scientist \d+", first + last))), 12)
+
+            for query in ("scm", "supply chain management"):
+                matches = search(query, "3")
+                self.assertIn("Showing 1–2 of 2", matches)
+                self.assertIn("Example Planner", matches)
+                self.assertIn("Example Buyer", matches)
+                self.assertNotIn("Example Scientist", matches)
+                self.assertNotIn("Search result pages", matches)
+            self.assertEqual(self.post("/api/desk/people", {"need": "test"}).status_code, 400)
+            with patch.object(flex, "lookup_member_key", return_value=None):
+                self.assertNotIn(b"Example Scientist", self.post("/api/desk/people", {"need": "AI", "page": "2"}).data)
+
     def test_people_route_has_preview_switch_and_bounded_member_search(self):
         from desk_tools import find_people
         from people_match import MemberMatch, MatchResponse

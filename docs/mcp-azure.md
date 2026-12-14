@@ -22,7 +22,7 @@ policy before allowing it to see results. Dot and Muse need individual client tr
 
 | Tools | What comes back |
 | --- | --- |
-| `gmg_find_member`, `gmg_find_expertise` | Up to five visible GMG website members. Use a full name or a need in English or Marathi with optional location. Cards can include name, role, organization, location and LinkedIn link. No email or phone fields. Directory ranking only. |
+| `gmg_find_member`, `gmg_find_expertise` | Use a full name or a need in English or Marathi with optional location. Ten visible profiles per page. Read total, page, page_size and next_page. Ask for another page with the same filters only on user request. Each page checks the current directory and membership again. |
 | `gmg_find_programs`, `gmg_get_program` | A reviewed public catalog and official links. Check eligibility and enrollment at the source. |
 | `gmg_list_events`, `gmg_get_event` | Up to three upcoming landing-page listings, with freshness and source information. An empty or stale list cannot establish that no events are planned. See [coverage](mcp-sources.md). |
 
@@ -38,8 +38,10 @@ retention policy are still needed before opening those workflows. No customer is
   while clients are idle. The Desk remains a separate application.
 - The MCP managed identity reads the private directory container. Each authorization
   checks the current paired roster and each lookup projects the matching snapshot.
-  Hidden rows and network-only contacts are excluded. The MCP worker has no write role
-  on the directory. The Desk can write to the shared consent container, separate from
+  The same visible website profiles and LinkedIn contacts are searched in both apps.
+  A LinkedIn contact cannot sign in based on that listing. Hidden rows are excluded.
+  The worker reads the gmgexpertise table with Storage Table Data Reader at table scope.
+  Saved expertise can take up to 30 seconds to refresh. The Desk can write to the shared consent container, separate from
   the MCP token records. A roster removal or disconnect blocks subsequent calls.
 - OAuth scope `gmg:member:read`. Registration alone grants no access. A browser binding
   and a session-bound approval protect the return. Requests last ten minutes, authorization
@@ -59,6 +61,19 @@ retention policy are still needed before opening those workflows. No customer is
   URL, identity and OAuth logging off. Monitor Flex instance count, memory, on-demand
   execution count and units. Check HTTP status and latency from the user network.
   A green health check alone cannot prove a member lookup works.
+
+## Search behavior
+
+Both services merge the same immutable connections snapshot by normalized LinkedIn link.
+The import supplies only names, links and companies for display. Its titles are unreliable
+and it has no reliable residence data. A location filter excludes unlocated contacts.
+Both services use the same recorded evidence and ordering for broad AI and supply-chain
+queries. Related skills such as machine learning or procurement follow direct matches.
+MCP cards include source and, when safe, matching evidence. Do not infer membership or
+credentials from a match. Other conversational requests can use model ranking in the web
+Desk. MCP uses the shared directory matcher without an additional model call.
+When a new connections snapshot is published, update GMG_FLEX_NETWORK_PILOT_SHA256 on
+both hosts together. An empty value disables the connections overlay.
 
 ## Reproduce and deploy
 
@@ -87,8 +102,10 @@ group=rg-gmg-agent-pilot
 desk=gmg-agent-auth-flex-4dbcc4d1
 host_name=gmg-mcp-4dbcc4d1
 principal=$(az functionapp identity show -g "$group" -n "$desk" --query principalId -o tsv)
+network=$(az functionapp config appsettings list -g "$group" -n "$desk" \
+  --query "[?name=='GMG_FLEX_NETWORK_PILOT_SHA256'].value | [0]" -o tsv)
 az deployment group create -g "$group" --template-file infra/azure/mcp/main.bicep \
-  --parameters deskPrincipalId="$principal" warm=false --query properties.provisioningState
+  --parameters deskPrincipalId="$principal" networkSnapshot="$network" warm=false --query properties.provisioningState
 az functionapp deployment source config-zip -g "$group" -n "$host_name" \
   --src "$out/mcp.zip" --build-remote true --timeout 520 -o none
 az functionapp config appsettings set -g "$group" -n "$desk" --settings \
