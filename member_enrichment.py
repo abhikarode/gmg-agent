@@ -5,6 +5,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,8 +26,19 @@ Sebastopol|Sonoma|South San Francisco|Suisun City|Sunnyvale|Tiburon|
 Union City|Vacaville|Vallejo|Walnut Creek|Woodside
 """.replace("\n", "").casefold().split("|"))
 
+BAY_AREA_PLACES = BAY_AREA_CITIES | {
+    "san josé", "bay area", "sf bay area", "san francisco bay area", "greater san francisco bay area",
+}
+CALIFORNIA_SUFFIX = re.compile(r"\s*,\s*(?:ca|california)(?:\s*,\s*(?:usa?|united states(?: of america)?))?$")
+LOCATION_ALIASES = {
+    "ca": "california", "co": "colorado", "ny": "new york", "nj": "new jersey",
+    "tx": "texas", "wa": "washington", "il": "illinois", "ma": "massachusetts",
+    "va": "virginia", "us": "united states", "usa": "united states",
+    "united states of america": "united states", "uk": "united kingdom",
+}
+
 DEFAULT_OVERLAY = "bay_area_enrichment.json"
-LINKEDIN_CONNECTION_SOURCE = "Ganu Kaka’s LinkedIn connections export"
+LINKEDIN_CONNECTION_SOURCE = "LinkedIn export"
 logger = logging.getLogger(__name__)
 
 
@@ -73,6 +85,57 @@ def public_work_text(value: object) -> str:
     return value
 
 
+def directory_work(member: dict) -> dict:
+    """Keep role and employer from one record, even when a field is missing."""
+    for work in member.get("work_experiences") or ():
+        if isinstance(work, dict) and (public_work_text(work.get("company")) or public_work_text(work.get("designation"))):
+            return work
+    exported = member.get("_gmg_linkedin_work")
+    return exported if isinstance(exported, dict) else {}
+
+
+def directory_location(member: dict) -> str:
+    return ", ".join(filter(None, (public_work_text(member.get(key))
+                                    for key in ("current-city", "current-state", "current-country"))))
+
+
+def _place_key(value: str) -> str:
+    key = normalize(value).replace(".", "")
+    return LOCATION_ALIASES.get(key, key)
+
+
+def location_filter(place: str) -> Callable[[dict], bool]:
+    """Use only recorded location components for both Desk search modes."""
+    if normalize(place) in {"bay area", "sf bay area", "san francisco bay area"}:
+        def in_bay_area(member: dict) -> bool:
+            city = CALIFORNIA_SUFFIX.sub("", normalize(public_work_text(member.get("current-city"))))
+            return city in BAY_AREA_PLACES and compatible_bay_area_location(member)
+        return in_bay_area
+
+    keys = {_place_key(part) for part in place.split(",")}
+
+    def matches(member: dict) -> bool:
+        location = directory_location(member)
+        return bool(location) and "" not in keys and keys.issubset({_place_key(part) for part in location.split(",")})
+
+    return matches
+
+
+def directory_enrichment_sources(member: dict) -> dict[str, str]:
+    """Never repeat contributor-provided labels, including ones in older snapshots."""
+    fields = member.get("_gmg_enrichment_sources") or {}
+    labels = {"work": LINKEDIN_CONNECTION_SOURCE, "city": "Directory enrichment",
+              "linkedin": "Directory enrichment"}
+    return {key: label for key, label in labels.items() if fields.get(key)}
+
+
+def directory_source(member: dict) -> str:
+    if (member.get("_gmg_connection_source") or (member.get("_gmg_enrichment_sources") or {}).get("work")
+            or directory_work(member) is member.get("_gmg_linkedin_work")):
+        return LINKEDIN_CONNECTION_SOURCE
+    return "GMG website"
+
+
 def official_evidence_url(value: object) -> str:
     if not isinstance(value, str) or len(value) > 300:
         return ""
@@ -90,6 +153,42 @@ def official_evidence_url(value: object) -> str:
 def _directory_text(value: object) -> str:
     text = public_work_text(value)
     return "" if re.search(r"[\\\x60*_\[\]#]", text) else " ".join(text.split())
+
+
+def _pilot_contact(contact: dict) -> dict:
+    """Keep only fields safe for search before matching contacts to website profiles.
+
+    Titles in the connections file cannot be reliably joined to people. They
+    must not become a website profile's fallback or ranking evidence.
+    """
+    work = contact.get("_gmg_linkedin_work")
+    company = public_work_text(work.get("company")) if isinstance(work, dict) else ""
+    return {
+        "name": public_work_text(contact.get("name")),
+        "profile_url_linkedin": contact.get("profile_url_linkedin"),
+        "unique_profile_id": contact.get("unique_profile_id"),
+        "_gmg_connection_source": LINKEDIN_CONNECTION_SOURCE,
+        "_gmg_linkedin_work": {"company": company} if company else {},
+    }
+
+
+def visible_directory(users: list[dict], contacts: list[dict]) -> list[dict]:
+    """Build the shared search view from trusted snapshots, independent of sign-in."""
+    members = [user for user in users if user.get("visible_to_members", True) is True]
+    if not contacts:
+        return members
+    # A hidden profile may also be present in the independently published network.
+    # Suppress that contact even if names or profile URL formatting differ.
+    hidden_links = {
+        linkedin_path(user.get("profile_url_linkedin"))
+        for user in users if user.get("visible_to_members", True) is not True
+    }
+    projected = [
+        _pilot_contact(contact) for contact in contacts
+        if contact.get("visible_to_members", True) is True
+        and (not hidden_links or linkedin_path(contact.get("profile_url_linkedin")) not in hidden_links)
+    ]
+    return merge_network_contacts(members, projected)
 
 
 def merge_network_contacts(members: list[dict], contacts: list[dict]) -> list[dict]:
@@ -118,11 +217,22 @@ def merge_network_contacts(members: list[dict], contacts: list[dict]) -> list[di
         elif len(matches) == 1:
             index = matches[0]
             member = result[index]
-            primary = (member.get("work_experiences") or [{}])[0]
-            if (not public_work_text(primary.get("company")) and not member.get("_gmg_linkedin_work")
+            if (not directory_work(member)
                     and normalize(member.get("name")) == normalize(contact.get("name"))
                     and contact.get("_gmg_linkedin_work")):
                 result[index] = {**member, "_gmg_linkedin_work": contact["_gmg_linkedin_work"]}
+    # Names and employers are not identity keys. Retain both records and both
+    # sets of links, but surface a possible overlap even across result pages.
+    employers = defaultdict(list)
+    for i, person in enumerate(result):
+        name = normalize(person.get("name"))
+        employer = normalize(public_work_text(directory_work(person).get("company")))
+        if name and employer:
+            employers[name, employer].append(i)
+    for indexes in employers.values():
+        if len(indexes) > 1:
+            for i in indexes:
+                result[i] = {**result[i], "_gmg_possible_overlap": True}
     return result
 
 

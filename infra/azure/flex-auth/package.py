@@ -17,11 +17,14 @@ FLEX_FILES = (
     "member_desk.py",
     "whatsapp_desk.py",
     "whatsapp_link.py",
+    "templates/agents.html",
     "templates/desk.html",
+    "templates/member_cards.html",
     "templates/projects.html",
     "templates/tools.html",
 )
 SHARED_FILES = (
+    "agent_grants.py",
     "ai_agent.py",
     "azure_storage.py",
     "directory_snapshot.py",

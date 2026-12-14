@@ -119,6 +119,18 @@ Docker Compose mounts the local AlmaShines snapshot. If you use `docker run` dir
 
 Run `python3 -m unittest discover -s tests` and `~/.codex/bin/codex-verify`. Verify the new backend on loopback before changing the public tunnel or the Vercel deployment.
 
+## Connect a member’s assistant
+
+The [Azure MCP pilot](docs/mcp-azure.md) supports six read-only tools for GMG website members.
+In a remote MCP client, enter `https://gmg-mcp-4dbcc4d1.azurewebsites.net/mcp` with
+Streamable HTTP and OAuth. Check the app and callback address before approving.
+Use [Connected apps](https://gmg-agent-auth-flex-4dbcc4d1.azurewebsites.net/api/desk/agents)
+to disconnect. See the [plugin setup](plugins/gmg-community-desk/README.md) and
+[program and calendar coverage](docs/mcp-sources.md).
+
+[Partner access, introductions and reporting](docs/mcp-local-pilot.md) use synthetic local
+fixtures. They are excluded from the Azure package.
+
 ## Local MCP contract
 
 In an isolated Python 3.11 environment, install the local adapter requirements

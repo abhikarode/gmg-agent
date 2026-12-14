@@ -27,6 +27,8 @@ sys.path[:0] = [str(project / "infra/azure/flex-auth"), str(project)]
 os.environ.update(
     GMG_FLEX_ORIGIN="https://gmg-fixture.azurewebsites.net",
     GMG_FLEX_CLASSIC_ENABLED="0",
+    GMG_MCP_ORIGIN="https://fixture-agent.azurewebsites.net",
+    GMG_MCP_STORAGE="https://fixture.blob.core.windows.net",
     GMG_FLEX_PROJECTS_ENABLED="1",
     GMG_FLEX_PROJECTS_MEMBER_IDS="fixture-steward,fixture-volunteer",
     GMG_FLEX_PROJECTS_STEWARDS="fixture-steward",
@@ -44,7 +46,7 @@ import function_app as flex
 import member_desk
 import projects
 from membership import roster_lookup_key
-from people_match import MatchResponse
+from people_match import MatchResponse, MemberMatch
 from relay_fixture import RelayFixture
 sys.path.insert(0, str(project / "tests"))
 from test_projects import FakeTable
@@ -145,6 +147,27 @@ def route(request):
     return result
 
 
+class ConsentStore:
+    def __init__(self):
+        self.rows = {}
+        for char in ("c", "w"):
+            ticket = char * 43
+            self.rows["requests/" + flex.agent_grants.digest(ticket)] = ({
+                "name": "Synthetic assistant", "return": "http://127.0.0.1:8111/cb",
+                "expires": int(time()) + 300, "aud": os.environ["GMG_MCP_ORIGIN"] + "/mcp",
+            }, 1)
+
+    def get(self, name):
+        row, version = self.rows.get(name, (None, None))
+        return (dict(row) if row else None, version)
+
+    def put(self, name, data, version=None):
+        if version != self.get(name)[1]:
+            return False
+        self.rows[name] = (dict(data), (version or 0) + 1)
+        return True
+
+
 class QuietHandler(WSGIRequestHandler):
     def log_request(self, code="-", size="-"):
         pass
@@ -175,6 +198,7 @@ if __name__ == "__main__":
         print(server.server_port, flush=True)
         with patch("requests.sessions.Session.send", side_effect=provider_response), \
                 patch.object(flex, "lookup_member_key", side_effect=lambda key, _: members.get(key)), \
+                patch.object(flex.agent_grants, "records", return_value=ConsentStore()), \
                 patch.object(flex, "desk_relay_blob", RelayFixture().blob), \
                 patch.object(projects, "table_client", return_value=FakeTable()), \
                 patch.object(member_desk, "published_version", return_value="browser-fixture"), \
@@ -183,11 +207,21 @@ if __name__ == "__main__":
                     {"name": "Anil Kadlag Patil"},
                     {"name": "Arun Kadlag"},
                     {"name": "Anil Karan"},
+                    {"name": "Local Member", "current-city": "Denver", "current-state": "Colorado"},
+                    {"name": "Distant Member", "current-city": "London",
+                     "work_experiences": [{"company": "University of Edinburgh", "designation": "Colorado advisor"}]},
+                    *[{"name": f"Testprefix Person {i:02}", "work_experiences": [{"company": "AWS"}]}
+                      for i in range(1, 12)],
                     {"name": "Synthetic Network Contact", "profile_url_linkedin": "https://www.linkedin.com/in/synthetic-contact/",
                      "_gmg_linkedin_work": {"company": "Amazon Web Services", "designation": "Architect"},
-                     "_gmg_connection_source": "Connections export"},
+                     "_gmg_connection_source": "Private Donor’s connections export"},
                 ]}), \
                 patch("desk_tools.find_people", side_effect=lambda need, place: (
-                    MatchResponse(members=[], place=place, ranking="directory", model=""), "directory"
+                    MatchResponse(members=[
+                        MemberMatch(name="Example Mentor", evidence="Seed investor", source="GMG website",
+                                    expertise=["Finance"], role="Investor", company="Studio"),
+                        MemberMatch(name="Example Partner", evidence="Venture fund", source="LinkedIn export",
+                                    linkedin="https://www.linkedin.com/in/example-fixture", location="San Jose"),
+                    ] if need == "Startup funding" else [], place=place, ranking="directory", model=""), "directory"
                 )):
             server.serve_forever()

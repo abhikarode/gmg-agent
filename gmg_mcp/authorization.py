@@ -14,7 +14,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
 
-from .usage import PARTNER_TOOL_NAME, PartnerUsage
+from .usage import PARTNER_TOOL_NAME, USAGE_TOOL_NAME, PartnerUsage
 
 RESOURCE = "http://127.0.0.1:8766/mcp"
 ISSUER = "https://issuer.example.org/"
@@ -26,6 +26,7 @@ _MEMBER_TOOL = types.Tool(
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
 )
 _PARTNER_TOOL = types.Tool(name=PARTNER_TOOL_NAME, input_schema=_MEMBER_TOOL.input_schema)
+_USAGE_TOOL = types.Tool(name=USAGE_TOOL_NAME, input_schema=_MEMBER_TOOL.input_schema)
 _PARTNER_FIXTURE = {"fixture_id": "partner-demo"}
 _MEMBER_FIXTURE = {"schema_version": 1, "fixture_id": "member-demo", "visibility": "members"}
 
@@ -69,8 +70,10 @@ class _LookupVerifier:
 def create_protected_app(
     lookup: Callable[[str], TokenRecord | None],
     *,
+    directory=None,
     roster: Mapping[str, bool] | None = None,
     usage: PartnerUsage | None = None,
+    introductions=None,
 ) -> Starlette:
     """Create the local ASGI app with synthetic member and partner access."""
     def has_member_access() -> bool:
@@ -84,7 +87,7 @@ def create_protected_app(
             and roster.get(token.subject) is True
         )
 
-    def partner_tenant(usage: PartnerUsage) -> str | None:
+    def partner_subject() -> str | None:
         token = get_access_token()
         if (
             token is not None
@@ -92,29 +95,42 @@ def create_protected_app(
             and (token.claims or {}).get("principal_kind") == "partner"
             and _PARTNER_SCOPES.issubset(token.scopes)
         ):
-            return usage.tenant_for(token.subject)
+            return token.subject
         return None
 
     async def list_tools(ctx, params):
-        tools = [_MEMBER_TOOL] if has_member_access() else []
-        if usage is not None and partner_tenant(usage) is not None and usage.enabled:
-            tools.append(_PARTNER_TOOL)
+        tools = []
+        if has_member_access():
+            tools.append(_MEMBER_TOOL)
+            if introductions is not None:
+                tools.extend(introductions.tools)
+        if usage is not None and (subject := partner_subject()) is not None:
+            visible = usage.visible_tools(subject)
+            tools.extend(tool for tool in (_PARTNER_TOOL, _USAGE_TOOL) if tool.name in visible)
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx, params):
-        if params.name == PARTNER_TOOL_NAME:
-            outcome = "ACCESS_DENIED"
-            if usage is not None:
-                tenant = partner_tenant(usage)
-                if tenant is not None:
-                    outcome = usage.record_call(tenant, has_arguments=bool(params.arguments))
-            if outcome != "SUCCESS":
-                return types.CallToolResult(is_error=True, content=[types.TextContent(text=outcome)])
+        if params.name == PARTNER_TOOL_NAME or (
+            params.name == USAGE_TOOL_NAME and usage is not None and usage.entitlements is not None
+        ):
+            result = "ACCESS_DENIED"
+            if usage is not None and (subject := partner_subject()) is not None:
+                if params.name == USAGE_TOOL_NAME:
+                    result = usage.read_usage(subject, has_arguments=bool(params.arguments))
+                elif (tenant := usage.tenant_for(subject)) is not None:
+                    result = usage.record_call(tenant, subject=subject, has_arguments=bool(params.arguments))
+                    if result == "SUCCESS":
+                        result = _PARTNER_FIXTURE
+            if isinstance(result, str):
+                return types.CallToolResult(is_error=True, content=[types.TextContent(text=result)])
             return types.CallToolResult(
-                is_error=False,
-                structured_content=_PARTNER_FIXTURE,
-                content=[types.TextContent(text=json.dumps(_PARTNER_FIXTURE))],
+                is_error=False, structured_content=result,
+                content=[types.TextContent(text=json.dumps(result))],
             )
+        if introductions is not None and params.name in introductions.names:
+            if not has_member_access():
+                return types.CallToolResult(is_error=True, content=[types.TextContent(text="ACCESS_DENIED")])
+            return introductions.call(get_access_token().subject, params.name, params.arguments or {})
         if params.name != _MEMBER_TOOL.name:
             raise MCPError(types.INVALID_PARAMS, "Unknown tool")
         if not has_member_access():
@@ -127,6 +143,9 @@ def create_protected_app(
             content=[types.TextContent(text=json.dumps(_MEMBER_FIXTURE))],
         )
 
+    from .member_tools import with_member_tools
+
+    list_tools, call_tool = with_member_tools(list_tools, call_tool, has_member_access, directory)
     server = Server(
         "gmg-mcp-protected", version="1.0.0", on_list_tools=list_tools, on_call_tool=call_tool,
     )

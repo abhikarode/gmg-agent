@@ -10,6 +10,7 @@ from azure.core.exceptions import ResourceNotFoundError
 from azure.data.tables import TableClient, UpdateMode
 
 from azure_storage import runtime_identity, storage_endpoint
+from membership import expertise_key
 
 TABLE = "gmgexpertise"
 PARTITION = "member-expertise"
@@ -70,3 +71,15 @@ def expertise_entries() -> tuple[tuple[str, tuple[str, ...]], ...]:
     if not (os.getenv("GMG_EXPERTISE_TABLE_URL") or os.getenv("GMG_EXPERTISE_TABLE_CONNECTION_STRING")):
         return ()
     return _expertise_entries(int(monotonic() // 30))
+
+
+def with_directory_topics(users: list[dict], topics: tuple) -> list[dict]:
+    """Attach only approved catalog labels to their exact website profile."""
+    if not topics:
+        return users
+    by_key = dict(topics)
+    return [
+        {**user, "_gmg_member_expertise": by_key.get(expertise_key(str(user.get("unique_profile_id") or "")), ())}
+        if not user.get("_gmg_connection_source") else user
+        for user in users
+    ]

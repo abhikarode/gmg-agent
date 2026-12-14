@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gmg": {
+      "type": "http",
+      "url": "https://gmg-mcp-4dbcc4d1.azurewebsites.net/mcp"
+    }
+  }
+}

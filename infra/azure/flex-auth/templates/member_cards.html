@@ -1,0 +1,73 @@
+{% macro work(member) %}
+  {% if member.role or member.company %}
+    <p>{{ member.role }}{% if member.role and member.company %} · {% endif %}{{ member.company }}</p>
+  {% endif %}
+{% endmacro %}
+
+{% macro cards(members, expertise=false) %}
+<ul class="member-list">
+  {% for member in members %}
+    <li>
+      {% if expertise %}
+        <details class="member-profile">
+          <summary><h3>{{ member.name }}</h3><span class="profile-toggle">Profile</span></summary>
+          <div class="profile-details">
+            {{ work(member) }}
+            {% if member.summary and member.summary != member.evidence %}
+              <p>{{ member.summary }}{% if member.summarySource %} <span class="tool-source">· {{ member.summarySource }}</span>{% endif %}</p>
+            {% endif %}
+            {% if member.expertise %}<p class="member-topics">Member expertise · {{ member.expertise|join(' · ') }}</p>{% endif %}
+            {% if not member.expertise and not member.role and not member.company and (not member.summary or member.summary == member.evidence) %}
+              <p class="tool-source">The directory only has the experience shown below for this profile.</p>
+            {% endif %}
+          </div>
+        </details>
+      {% else %}
+        <h3>{{ member.name }}</h3>
+        {{ work(member) }}
+        {% if member.summary %}<p>{{ member.summary }}</p>{% endif %}
+      {% endif %}
+      {% if member.possible_overlap %}
+        <p class="overlap">Possible duplicate · Another record lists the same name and employer.</p>
+      {% endif %}
+      {% if expertise %}
+        <div class="member-evidence">
+          <p><strong>Relevant experience</strong> {{ member.evidence }}</p>
+          {% if member.sourceUrl %}<a href="{{ member.sourceUrl }}" target="_blank" rel="noopener noreferrer">{{ member.source }} ↗</a>{% endif %}
+        </div>
+      {% endif %}
+      <div class="card-info">
+        <span class="tool-source">{{ member.location or "Location not listed" }}</span>
+        {% if member.source and not member.sourceUrl %}<span class="match-source">{{ member.source }}</span>{% endif %}
+        {% if member.linkedin %}
+          <a class="profile-link" href="{{ member.linkedin }}" target="_blank" rel="noopener noreferrer" aria-label="{{ member.name }} on LinkedIn">LinkedIn profile ↗</a>
+        {% else %}
+          <span class="tool-source">LinkedIn profile not listed</span>
+        {% endif %}
+      </div>
+    </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro paged(results, action, field, query, expertise=false, place='') %}
+  <div id="directory-results" class="results-count" role="status" tabindex="-1">
+    <strong>Showing {{ results.first }}–{{ results.last }} of {{ results.total }}</strong>
+    {% if results.pages > 1 %}<span>Page {{ results.number }} of {{ results.pages }}</span>{% endif %}
+  </div>
+  {{ cards(results.cards, expertise=expertise) }}
+  {% if results.pages > 1 %}
+    <nav class="results-pages" aria-label="Search result pages">
+      {% for page, label in [(results.number - 1, 'Previous'), (results.number + 1, 'Next')] %}
+        {% if 1 <= page <= results.pages %}
+          <form method="post" action="{{ action }}#directory-results" data-pending="Loading page {{ page }}…">
+            <input type="hidden" name="{{ field }}" value="{{ query }}">
+            {% if expertise %}<input type="hidden" name="place" value="{{ place }}">{% endif %}
+            <input type="hidden" name="page" value="{{ page }}">
+            <button class="{{ 'quiet' if page < results.number else 'action' }}">{{ label }}</button>
+          </form>
+        {% endif %}
+      {% endfor %}
+    </nav>
+  {% endif %}
+{% endmacro %}

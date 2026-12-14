@@ -439,6 +439,7 @@ class FlexDeskTest(unittest.TestCase):
                 patch.object(member_desk, "load_snapshot_version", return_value={"users": [fixture]}):
             self.assertEqual(member_desk.exact_members(" KAVYA  Deshmukh "), [{
                 "name": "Kavya Deshmukh", "location": "San Jose", "role": "", "company": "", "summary": "",
+                "source": "GMG website",
                 "linkedin": "https://www.linkedin.com/in/kavya-test/",
             }])
             self.assertEqual(member_desk.exact_members("Kavya"), [])
@@ -465,6 +466,91 @@ class FlexDeskTest(unittest.TestCase):
             self.assertEqual(results("*"), [])
             self.assertEqual([card["name"] for card in member_desk.exact_members("Anil Kadlag")], ["Anil Kadlag"])
             self.assertEqual(member_desk.exact_members("Anil"), [])
+
+    def test_pages_reach_every_employer_and_partial_name_match(self):
+        import desk_tools
+
+        users = [{"name": f"Ash Test {i:02}", "work_experiences": [{"company": "AWS"}]}
+                 for i in range(99)]
+        users.extend([{"name": "Ash Test", "Specialization": "AWS"},
+                      {"name": "Ash Test Extra", "work_experiences": [{"company": "PAWS"}]}])
+        question = "Who works at AWS?"
+        self.assertEqual(self.post("/api/desk/ask", {"question": question, "page": "2"}).status_code, 401)
+        self.assertEqual(self.callback().status_code, 200)
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member") as roster, \
+                patch.object(member_desk, "published_version", return_value="paging-test"), \
+                patch.object(member_desk, "published_snapshot", return_value={"users": users}), \
+                patch.object(desk_tools, "published_version", return_value="paging-test"), \
+                patch.object(desk_tools, "published_snapshot", return_value={"users": users}), \
+                patch.object(desk_tools, "ask_gmg", side_effect=AssertionError("unexpected chat call")):
+            for path, form, total in [("/api/desk/ask", {"question": question}, 99),
+                                      ("/api/desk", {"name": "Ash"}, 101)]:
+                self.assertEqual(self.post(path, form, origin="https://another.example").status_code, 403)
+                seen = []
+                for page in range(1, (total + 9) // 10 + 1):
+                    reply = self.post(path, {**form, "page": str(page)})
+                    self.assertEqual(reply.status_code, 200)
+                    self.assertEqual(reply.headers["Cache-Control"], "no-store")
+                    body = reply.get_data(as_text=True)
+                    self.assertIn(f"Showing {(page - 1) * 10 + 1}–{min(page * 10, total)} of {total}", body)
+                    self.assertEqual(">Next</button>" in body, page * 10 < total)
+                    self.assertEqual(">Previous</button>" in body, page > 1)
+                    seen.extend(re.findall(r"<h3>([^<]+)</h3>", body))
+                self.assertEqual(len(set(seen)), total)
+                self.assertEqual(len(seen), total)
+                self.assertIn("Ash Test 98", seen)
+            for value in ("-1", "0", "garbage", "1" * 100):
+                self.assertIn(b"Page 1 of 11", self.post("/api/desk", {"name": "Ash", "page": value}).data)
+            self.assertEqual(self.post("/api/desk", {"name": "Ash", "page": "1" * 5000}).status_code, 413)
+            self.assertIn(b"Page 11 of 11", self.post("/api/desk", {"name": "Ash", "page": 999}).data)
+            self.assertIn(b"No profiles list", self.post("/api/desk/ask", {"question": "Who works at Unknown?"}).data)
+            self.assertIn(b"No members found", self.post("/api/desk", {"name": "Unlisted"}).data)
+            escaped = self.post("/api/desk", {"name": "Ash\" onfocus=\"bad"})
+            self.assertNotIn(b'" onfocus="bad', escaped.data)
+            roster.return_value = None
+            for path, form in (("/api/desk", {"name": "Ash"}), ("/api/desk/ask", {"question": question})):
+                self.assertEqual(self.post(path, {**form, "page": "2"}).status_code, 403)
+
+    def test_legacy_network_snapshot_keeps_sources_private_and_suspect_roles_out_of_ranking(self):
+        from people_match import PeopleIndex
+
+        primary = {"name": "Example Name", "unique_profile_id": "a",
+                   "work_experiences": [{"company": "Example Studio", "designation": "Partner"}]}
+        other = {"name": "Example Name", "email": "hidden@example.test",
+                 "_gmg_connection_source": "Private Donor’s LinkedIn connections export",
+                 "profile_url_linkedin": "https://www.linkedin.com/in/test-fixture/?trk=hidden",
+                 "_gmg_linkedin_work": {"company": "Example Studio", "designation": "Seed Investor"}}
+        with patch.dict(os.environ, {"GMG_FLEX_NETWORK_PILOT_SHA256": "network-fixture"}), \
+                patch.object(member_desk, "snapshot_container", return_value=None), \
+                patch.object(member_desk, "load_snapshot_version", side_effect=[{"users": [primary]}, {"users": [other]}]), \
+                patch.object(member_desk, "published_version", return_value="legacy-network-fixture"):
+            users = member_desk.published_snapshot("legacy-network-fixture")["users"]
+            self.assertEqual(len(users), 2)
+            self.assertNotIn("Private Donor", str(users))
+            self.assertNotIn("hidden@example.test", str(users))
+            self.assertNotIn("Seed Investor", str(users))
+            self.assertEqual(other["_gmg_linkedin_work"]["designation"], "Seed Investor")
+            self.assertNotIn("_gmg_possible_overlap", primary)
+            self.assertEqual(PeopleIndex(users).suggest("Startup funding", "", "directory").members, [])
+            self.callback()
+            with patch.object(flex, "lookup_member_key", return_value="fixture-member"):
+                text = self.post("/api/desk", {"name": "Example Name"}).get_data(as_text=True)
+            self.assertEqual(text.count("Possible duplicate"), 2)
+            self.assertEqual(text.count('href="https://www.linkedin.com/in/test-fixture/"'), 1)
+            self.assertIn("LinkedIn profile not listed", text)
+            self.assertIn("Partner", text)
+            self.assertIn("GMG website", text)
+            self.assertIn("LinkedIn export", text)
+            for private in ("hidden@example.test", "trk=hidden", "Private Donor", "Seed Investor"):
+                self.assertNotIn(private, text)
+
+    def test_exact_names_over_ten_still_precede_prefixes(self):
+        users = [{"name": "Testprefix Extended"}] + [{"name": "Testprefix"} for _ in range(12)]
+        with patch.object(member_desk, "published_version", return_value="large-exact-fixture"), \
+                patch.object(member_desk, "published_snapshot", return_value={"users": users}):
+            self.assertEqual([x["name"] for x in member_desk.find_members("testprefix")],
+                             ["Testprefix"] * 12 + ["Testprefix Extended"])
+            self.assertEqual(len(member_desk.exact_members("testprefix")), 10)
 
     def test_opportunities_navigation_can_be_hidden_and_restored(self):
         import desk_tools
@@ -559,6 +645,112 @@ class FlexDeskTest(unittest.TestCase):
             self.assertEqual(self.post("/api/desk", {"name": "Fixture Name"}).status_code, 200)
             find_name.assert_called_with("Fixture Name")
             find_expertise.assert_not_called()
+
+    def test_other_location_requires_a_specific_place_before_matching(self):
+        import desk_tools
+        from people_match import MatchResponse
+
+        self.callback()
+        request = {"need": "Startup funding", "place_preset": "__custom__"}
+        result = MatchResponse(members=[], place="", ranking="directory", model="")
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "find_people", return_value=(result, "directory")) as match:
+            for value in (None, "", "  ", " Anywhere ", "कुठेही", "__custom__"):
+                form = request if value is None else {**request, "place": value}
+                response = self.post("/api/desk/people", form)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(b"Other location requires a specific place", response.data)
+                self.assertIn(b'value="__custom__" selected', response.data)
+                self.assertIn(b">Startup funding</textarea>", response.data)
+            match.assert_not_called()
+            for form, place in (({**request, "place": " Colorado "}, "Colorado"),
+                                ({**request, "place_preset": "", "place": ""}, ""),
+                                ({"need": "Startup funding", "place": ""}, "")):
+                self.assertEqual(self.post("/api/desk/people", form).status_code, 200)
+                match.assert_called_once_with("Startup funding", place)
+                match.reset_mock()
+
+    def test_residence_pages_exclude_workplace_only_matches(self):
+        import desk_tools
+
+        self.callback()
+        fixture = {"users": [
+            {"name": "Unrelated Employee", "current-city": "London",
+             "work_experiences": [{"company": "University of Edinburgh", "designation": "Colorado editor"}]},
+            *[{"name": f"Local Person {i:02}", "current-city": "Denver", "current-state": "Colorado"}
+              for i in range(12)],
+        ]}
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "published_version", return_value="residence-fixture"), \
+                patch.object(desk_tools, "published_snapshot", return_value=fixture), \
+                patch.object(desk_tools, "ask_gmg", side_effect=AssertionError("unexpected chat call")):
+            for page, total in [(1, 10), (2, 2)]:
+                body = self.post("/api/desk/ask", {"question": "Who lives in Colorado?", "page": page}).data
+                self.assertIn(f"Page {page} of 2".encode(), body)
+                self.assertEqual(body.count(b"Denver, Colorado"), total)
+                self.assertNotIn(b"Unrelated Employee", body)
+            body = self.post("/api/desk/ask", {"question": "Who lives in Edinburgh?"}).data
+            self.assertIn(b"No profiles list this location", body)
+            self.assertNotIn(b"Unrelated Employee", body)
+            self.assertIn(b"Unrelated Employee", self.post("/api/desk/ask", {
+                "question": "Who works at University of Edinburgh?"}).data)
+
+    def test_people_topic_pages_use_shared_directory_and_preserve_location(self):
+        import desk_tools
+        from people_match import _result
+
+        self.callback()
+        fixture = {"users": [
+            *[{"name": f"Example Scientist {i:02}", "current-city": "San Jose",
+               "work_experiences": [{"designation": "AI Engineer" if i % 2 else "Machine Learning Engineer"}]}
+              for i in range(12)],
+            {"name": "Outside Region", "current-city": "Los Angeles", "Specialization": "AI"},
+            {"name": "Unknown City", "Specialization": "Supply Chain Management"},
+            {"name": "Example Planner", "current-city": "Fremont", "Specialization": "Supply Chain"},
+            {"name": "Example Buyer", "current-city": "Oakland", "Specialization": "Procurement"},
+        ]}
+        with patch.object(flex, "lookup_member_key", return_value="fixture-member"), \
+                patch.object(desk_tools, "published_version", return_value="topic-fixture"), \
+                patch.object(desk_tools, "published_snapshot", return_value=fixture), \
+                patch.object(desk_tools, "_directory_topics", return_value=()), \
+                patch.object(desk_tools, "_agent", side_effect=AssertionError("unexpected model call")), \
+                patch("people_match._result", wraps=_result) as project:
+            def search(need, page):
+                project.reset_mock()
+                response = self.post("/api/desk/people", {"need": need, "place": "Bay Area", "page": page})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                body = response.get_data(as_text=True)
+                self.assertIn("Matched using the GMG directory", body)
+                self.assertNotIn("Outside Region", body)
+                self.assertNotIn("Unknown City", body)
+                return body
+
+            for query in ("AI", "artificial intelligence"):
+                first = search(query, "1")
+                self.assertIn("Showing 1–10 of 12", first)
+                self.assertIn('name="place" value="Bay Area"', first)
+                self.assertIn(f'name="need" value="{query}"', first)
+                self.assertIn('name="page" value="2"', first)
+                self.assertIn('action="/api/desk/people#directory-results"', first)
+                self.assertEqual(first.count('class="member-profile"'), 10)
+                self.assertEqual(project.call_count, 10)
+                last = search(query, "2")
+                self.assertIn("Showing 11–12 of 12", last)
+                self.assertIn('name="page" value="1"', last)
+                self.assertEqual(project.call_count, 2)
+                self.assertEqual(len(set(re.findall(r"Example Scientist \d+", first + last))), 12)
+
+            for query in ("scm", "supply chain management"):
+                matches = search(query, "3")
+                self.assertIn("Showing 1–2 of 2", matches)
+                self.assertIn("Example Planner", matches)
+                self.assertIn("Example Buyer", matches)
+                self.assertNotIn("Example Scientist", matches)
+                self.assertNotIn("Search result pages", matches)
+            self.assertEqual(self.post("/api/desk/people", {"need": "test"}).status_code, 400)
+            with patch.object(flex, "lookup_member_key", return_value=None):
+                self.assertNotIn(b"Example Scientist", self.post("/api/desk/people", {"need": "AI", "page": "2"}).data)
 
     def test_people_route_has_preview_switch_and_bounded_member_search(self):
         from desk_tools import find_people

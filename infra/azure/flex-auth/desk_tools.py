@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 from azure.core.exceptions import AzureError
 from markdown_it import MarkdownIt
 
-from expertise import CATALOG, MAX_TOPICS, expertise_entries, load_topics, save_topics, validate_topics
+from expertise import CATALOG, MAX_TOPICS, expertise_entries, load_topics, save_topics, validate_topics, with_directory_topics
 from hosted_inference import inference_status
-from member_desk import published_snapshot, published_version
+from member_desk import directory_card, published_snapshot, published_version, result_page
 from membership import expertise_key
 
 if TYPE_CHECKING:
@@ -32,11 +32,7 @@ def _directory_view(version: str, topics: tuple):
     base = _data(version)
     if not topics:
         return base
-    by_key = dict(topics)
-    return DataStore(snapshot={"jobs": base.get_jobs(), "users": [
-        {**user, "_gmg_member_expertise": by_key.get(expertise_key(str(user.get("unique_profile_id") or "")), ())}
-        for user in base.get_users()
-    ]})
+    return DataStore(snapshot={"jobs": base.get_jobs(), "users": with_directory_topics(base.get_users(), topics)})
 
 
 @lru_cache(maxsize=1)
@@ -60,6 +56,19 @@ def _directory_topics() -> tuple:
         return ()
 
 
+def directory_topic_page(need: str, place: str, requested: str) -> tuple["MatchResponse", dict] | None:
+    """Use the same ordered topic evidence as MCP. Project only the requested page."""
+    from people_match import MatchResponse, _result, expertise_topic
+
+    if not expertise_topic(need):
+        return None
+    index = _people_index(published_version(), _directory_topics())
+    place, candidates = index.directory_candidates(need, place)
+    page = result_page(candidates, requested)
+    page["cards"] = [_result(candidate, candidate.evidence[0]) for candidate in page["cards"]]
+    return MatchResponse(members=page["cards"], place=place, ranking="directory", model=""), page
+
+
 def find_people(need: str, place: str) -> tuple["MatchResponse", str]:
     from people_match import recommend
 
@@ -77,6 +86,21 @@ def find_people(need: str, place: str) -> tuple["MatchResponse", str]:
         return result, inference_status.get()
     finally:
         inference_status.reset(state)
+
+
+def directory_results(question: str) -> tuple[str, str, list[dict]] | None:
+    """Page explicit employer and residence lookups without a broad text or model fallback."""
+    from ai_agent import employer_query, residence_query
+
+    if value := employer_query(question):
+        field = "employer"
+        people = (person for person, _ in _data(published_version()).search_employer(value))
+    elif value := residence_query(question):
+        field = "location"
+        people = _data(published_version()).search_residence(value)
+    else:
+        return None
+    return field, value, [card for person in people if (card := directory_card(person))]
 
 
 def ask_gmg(question: str) -> tuple[str, str]:

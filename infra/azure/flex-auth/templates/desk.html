@@ -36,6 +36,7 @@
     </div>
     {% if tool_labels %}
     {% set opening_messages = {
+      'agents': 'Opening connected apps…',
       'people': 'Opening expertise search…',
       'ask': 'Opening Ask GMG…',
       'opportunities': 'Loading opportunities…',
@@ -91,6 +92,8 @@
       </section>
     {% elif unavailable %}
       <p role="alert">Member search is temporarily unavailable. <a href="/api/desk">Try again</a>.</p>
+    {% elif tool == 'agents' %}
+      {% include "agents.html" %}
     {% elif tool == 'projects' %}
       {% include "projects.html" %}
     {% elif tool %}
@@ -110,19 +113,9 @@
       {% if query %}
       <section class="results" aria-labelledby="results-title">
         <h2 id="results-title">Search results</h2>
-        {% if matches %}
-        <ul class="member-list">
-        {% for member in matches %}
-          <li>
-            <h3>{{ member.name }}</h3>
-            {% if member.source %}<p class="tool-source">{{ member.source }}</p>{% endif %}
-            {% if member.role or member.company %}<p>{{ member.role }}{% if member.role and member.company %} · {% endif %}{{ member.company }}</p>{% endif %}
-            {% if member.location %}<p>{{ member.location }}</p>{% endif %}
-            {% if member.summary %}<p>{{ member.summary }}</p>{% endif %}
-            {% if member.linkedin %}<a href="{{ member.linkedin }}" target="_blank" rel="noopener noreferrer" aria-label="{{ member.name }} on LinkedIn">LinkedIn profile ↗</a>{% endif %}
-          </li>
-        {% endfor %}
-        </ul>
+        {% if results.total %}
+        {% from "member_cards.html" import paged %}
+        {{ paged(results, search_route or '/api/desk', 'name', query) }}
         {% else %}
           <p>No members found for “{{ query }}”. Check the spelling{% if people_route %} or <a href="{{ people_route }}">search by expertise</a>{% elif classic_enabled %} or try searching by expertise in the full Desk{% endif %}.</p>
         {% endif %}

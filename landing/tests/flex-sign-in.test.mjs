@@ -122,10 +122,34 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
                 await page.getByRole("textbox", { name: "Ask about the GMG community" }).fill("Who works ate AWS?");
                 await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
                 const answer = page.getByRole("region", { name: "Ask GMG answer" });
-                await answer.getByRole("link", { name: "Synthetic Network Contact" }).waitFor();
-                assert.match(await answer.innerText(), /Amazon Web Services.*Connections export/);
+                await answer.getByText("Showing 1–10 of 12").waitFor();
+                await answer.getByRole("button", { name: "Next", exact: true }).click();
+                await answer.getByText("Showing 11–12 of 12").waitFor();
+                await answer.getByRole("link", { name: /Synthetic Network Contact/ }).waitFor();
+                assert.match(await answer.innerText(), /Amazon Web Services[\s\S]*LinkedIn export/);
+                assert.doesNotMatch(await answer.innerText(), /Private Donor/);
+                assert.equal(new URL(page.url()).search, "");
+                await answer.getByRole("button", { name: "Previous" }).click();
+                await answer.getByText("Showing 1–10 of 12").waitFor();
+                for (const place of ["Colorado", "Edinburgh"]) {
+                  await page.locator("#gmg-question").fill(`Who lives in ${place}?`);
+                  await page.getByRole("button", { name: "Ask GMG", exact: true }).click();
+                  await answer.getByRole("heading", { name: `Recorded location · ${place}` }).waitFor();
+                  assert.doesNotMatch(await answer.innerText(), /Distant Member|University of Edinburgh/);
+                  assert.match(await answer.innerText(), place === "Colorado" ? /Denver, Colorado/ : /No profiles list/);
+                }
                 await testLocationChanges(page);
                 await page.setViewportSize({ width: 320, height: 800 });
+                const agents = desk + "/api/desk/agents";
+                const ticket = engine.name()[0].repeat(43);
+                const finish = "https://fixture-agent.azurewebsites.net/finish?ticket=" + ticket;
+                await page.route(finish, route => route.fulfill({ contentType: "text/plain", body: "Grant returned" }));
+                await page.goto(agents + "?ticket=" + ticket);
+                await page.getByRole("button", { name: "Allow read access" }).click();
+                await page.getByText("Grant returned").waitFor();
+                await page.goto(agents);
+                await page.getByRole("button", { name: "Disconnect all apps" }).click();
+                await page.getByText(/All connected apps have lost access/).waitFor();
                 const signOut = page.getByRole("button", { name: "Sign out" });
                 assert.equal(await accountName.innerText(), "Maya <QA> & Patil");
                 assert.equal(await page.locator("header").evaluate(header => header.scrollWidth <= header.clientWidth), true);
@@ -296,6 +320,14 @@ async function testNameSearch(page) {
   assert.equal(new URL(page.url()).searchParams.get("view"), "name");
   const name = page.getByRole("searchbox", { name: "Name or part of a name" });
   const results = page.getByRole("region", { name: "Search results" });
+  await name.fill("Testpr");
+  await page.getByRole("button", { name: "Find member" }).click();
+  await results.getByText("Showing 1–10 of 11").waitFor();
+  await results.getByRole("button", { name: "Next", exact: true }).click();
+  await results.getByText("Showing 11–11 of 11").waitFor();
+  assert.equal(await results.getByRole("heading", { level: 3 }).innerText(), "Testprefix Person 11");
+  assert.equal(await name.inputValue(), "Testpr");
+  assert.doesNotMatch(page.url(), /Testpr/i);
   for (const query of ["Anil", "Kadlag", "Anil Kad", "Anil Kadlag"]) {
     await name.fill(query);
     const [response] = await Promise.all([
@@ -312,17 +344,44 @@ async function testNameSearch(page) {
 
 async function testLocationChanges(page) {
   await page.getByRole("link", { name: "By expertise", exact: true }).click();
-  await page.getByRole("textbox", { name: /What do you need/ }).fill("Help with startup finances");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const need = page.getByRole("textbox", { name: /What do you need/ });
+  const find = page.getByRole("button", { name: "Find matches" });
+  assert.equal(await need.getAttribute("placeholder"), null);
+  assert.equal(await find.isDisabled(), true);
+  for (const topic of ["AI", "scm"]) {
+    await need.fill(topic);
+    assert.equal(await find.isEnabled(), true);
+    assert.equal(await need.evaluate(field => field.checkValidity()), true);
+  }
+  await need.fill("  short   ");
+  assert.equal(await find.isDisabled(), true);
+  await page.getByRole("button", { name: "Startup funding" }).click();
+  assert.equal(await need.inputValue(), "Startup funding");
+  assert.equal(await find.isEnabled(), true);
+  await find.click();
+  await page.getByRole("heading", { name: "Suggested people" }).waitFor();
+  const first = page.locator(".member-list li").first();
+  await first.getByText("Example Mentor").click();
+  await first.getByText("Investor · Studio").waitFor();
+  assert.match(await first.innerText(), /Member expertise · Finance/);
+  assert.match(await first.innerText(), /LinkedIn profile not listed/);
+  assert.equal(await first.locator("a").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Example Partner on LinkedIn" }).getAttribute("href"),
+    "https://www.linkedin.com/in/example-fixture");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await need.fill("Help with startup finances");
   const location = page.getByRole("combobox", { name: /Location/ });
   assert.equal(await page.getByLabel("Location optional", { exact: true }).evaluate(element => element.tagName), "SELECT");
-  const search = async (expectedPlace) => {
+  const search = async (expectedPlace, expectedPreset = expectedPlace) => {
     const [response] = await Promise.all([
       page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/desk/people"),
       page.getByRole("button", { name: "Find matches" }).click(),
     ]);
     assert.equal(response.status(), 200);
-    const place = new URLSearchParams(response.request().postData()).get("place");
-    assert.equal(place, expectedPlace);
+    const data = new URLSearchParams(response.request().postData());
+    assert.equal(data.get("place"), expectedPlace);
+    assert.equal(data.get("place_preset"), expectedPreset);
     await page.getByRole("heading", { name: "Suggested people" }).waitFor();
     assert.equal(await page.locator("#people-location").inputValue(), expectedPlace);
   };
@@ -334,9 +393,23 @@ async function testLocationChanges(page) {
   await search("San Jose");
   assert.equal(await location.inputValue(), "San Jose");
   await location.selectOption({ label: "Other location…" });
-  await page.getByRole("textbox", { name: "Other location" }).fill("Toronto");
-  await search("Toronto");
-  assert.ok(await page.getByRole("textbox", { name: "Other location" }).isVisible());
+  const custom = page.getByRole("textbox", { name: "Other location" });
+  const hint = page.getByText("Enter a city or region, or choose Anywhere.", { exact: true });
+  for (const invalid of ["", "   ", " Anywhere ", "कुठेही"]) {
+    await custom.fill(invalid);
+    assert.ok(await hint.isVisible());
+    assert.ok(await find.isDisabled());
+    assert.equal(await custom.evaluate(field => field.checkValidity()), false);
+    await custom.press("Enter");
+    assert.equal(await location.inputValue(), "__custom__");
+    assert.equal(await page.locator("#people-search").getAttribute("aria-busy"), null);
+  }
+  await custom.fill("Toronto");
+  assert.ok(await find.isEnabled());
+  await search("Toronto", "__custom__");
+  assert.ok(await custom.isVisible());
+  await custom.clear();
+  assert.ok(await find.isDisabled());
   await location.selectOption({ label: "Anywhere" });
   await search("");
   assert.equal(await location.inputValue(), "");

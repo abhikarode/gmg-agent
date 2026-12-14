@@ -579,3 +579,51 @@ form[data-pending][aria-busy="true"] {
   .action:active, .quiet:active { transform: translateY(1px); }
   .request-mask[open] .request-orbit { animation: request-orbit 1.8s linear infinite; }
 }
+
+/* Shared people cards and directory pagination. */
+#need-hint { margin: 0 0 .6rem; }
+#people-search button:disabled { cursor: not-allowed; opacity: .55; }
+.results { overflow-wrap: anywhere; }
+.results-count, .card-info, .results-pages, .member-profile summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+.results-count {
+  justify-content: space-between;
+  margin-bottom: .8rem;
+  font-size: .95rem;
+  color: var(--muted);
+  scroll-margin-block-start: 1rem;
+}
+.results-count strong { color: var(--ink); }
+.results-pages { margin-top: 1rem; justify-content: end; }
+.results-pages button { min-width: 6.5rem; }
+.card-info { margin-top: .65rem; }
+.card-info > :last-child { margin-inline-start: auto; }
+.card-info .profile-link { margin-top: 0; }
+.member-profile summary { cursor: pointer; justify-content: space-between; min-height: 2.75rem; color: var(--accent); }
+.member-profile summary::-webkit-details-marker { display: none; }
+.member-profile h3 { margin: 0; }
+.profile-toggle { font-size: .9rem; font-weight: 700; }
+.profile-toggle::after { content: " ＋"; }
+.member-profile[open] .profile-toggle::after { content: " −"; }
+.profile-details { padding-block: .4rem; }
+.overlap { color: var(--accent-strong); font-size: .9rem; }
+@media (max-width: 38rem) {
+  .card-info { align-items: start; flex-direction: column; }
+  .card-info > :last-child { margin-inline-start: 0; }
+  .results-pages { justify-content: space-between; gap: .5rem; }
+}
+
+.agent-grant { max-width: 46rem; margin: 1.3rem auto; overflow-wrap: anywhere; }
+.agent-grant h2 { font: 600 clamp(1.65rem, 4vw, 2.45rem)/1.12 Georgia, serif; }
+.agent-grant h3 { margin: .4rem 0; }
+.agent-grant .agent-kicker { color: var(--accent); font-weight: 750; margin: 0 0 .7rem; }
+.agent-host { display: block; padding: .9rem 1rem; background: var(--soft); border-left: .25rem solid var(--accent); }
+.agent-grant ol { padding-left: 1.45rem; }
+.agent-grant li + li { margin-top: .5rem; }
+.agent-scope { border-block: 1px solid var(--line); padding-block: .85rem; }
+.agent-scope p { margin: .5rem 0; }
+.agent-grant hr { border: none; border-top: 1px solid var(--line); margin-block: 1.6rem; }

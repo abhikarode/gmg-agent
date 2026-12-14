@@ -93,21 +93,41 @@ const peopleSearch = document.querySelector("#people-search");
 if (peopleSearch) {
     const examples = peopleSearch.parentElement.querySelector(".examples");
     const need = peopleSearch.elements.need;
+    const submit = peopleSearch.querySelector('button[type="submit"]');
+    peopleSearch.querySelector(".example-hint").hidden = false;
     const place = peopleSearch.elements.place;
     const presets = peopleSearch.querySelector("#people-location-presets");
     const custom = "__custom__";
     const presetValues = new Set(Array.from(presets.options, option => option.value).filter(value => value !== custom));
 
+    const hint = peopleSearch.querySelector("#place-hint");
+    const updateSubmit = () => {
+        const invalidPlace = presets.value === custom &&
+            ["", "anywhere", "कुठेही", custom].includes(place.value.trim().toLowerCase());
+        hint.hidden = !invalidPlace;
+        place.setCustomValidity(invalidPlace ? hint.textContent : "");
+        const text = need.value.trim();
+        const shortTopic = /^(ai|scm)$/i.test(text);
+        submit.disabled = invalidPlace || (!shortTopic && Array.from(text).length < 8);
+    };
+    need.addEventListener("input", updateSubmit);
+    place.addEventListener("input", updateSubmit);
+    window.addEventListener("pageshow", updateSubmit);
+
     const setLocation = (value, useCustom = !presetValues.has(value)) => {
         presets.value = useCustom ? custom : value;
         place.value = value;
         place.hidden = !useCustom;
+        place.required = useCustom;
+        updateSubmit();
     };
 
     peopleSearch.querySelector('label[for="people-location"]').htmlFor = presets.id;
     place.setAttribute("aria-label", "Other location");
+    place.setAttribute("aria-describedby", hint.id);
     place.placeholder = "Enter a city or region";
-    setLocation(place.value);
+    presets.name = "place_preset";
+    setLocation(place.value, presets.value === custom || !presetValues.has(place.value));
     presets.hidden = false;
     presets.addEventListener("change", () => {
         if (presets.value === custom) {

@@ -36,6 +36,10 @@ The directory and roster live in private Blob Storage. For a fresh environment, 
 
 ### Optional LinkedIn connections pilot
 
+The Desk uses ten records per page for name and employer searches. It checks membership on each page and displays the current directory snapshot. The employer field is historical. A matching name and employer produces a possible duplicate notice, never a transfer of profile links.
+
+The connections pilot currently withholds imported job titles from the Desk and its matching inputs because the original row alignment could not be confirmed. This happens before merging, including for older snapshots. The website's own titles remain available. Review the source file before restoring those fields. The importer does not establish permission to share connection details. Confirm the permitted audience and correction or removal process with GMG before expanding access.
+
 Run `python3 prepare_network_pilot.py <approved-connections.csv> <private-output.json>` to build a search snapshot with names, LinkedIn URLs, and recorded work information. Keep both files outside the checkout. Upload the output to the existing private `gmg-directory` container as `snapshots/<sha256>.json`, using the digest printed by the importer. Set `GMG_FLEX_NETWORK_PILOT_SHA256` on the Desk worker to that digest. The Desk merges the export with each active AlmaShines directory version for signed-in users. Clear the app setting to remove the export from search. The roster continues to read its original paired snapshot.
 
 ```sh

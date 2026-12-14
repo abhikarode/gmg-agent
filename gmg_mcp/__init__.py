@@ -1,1 +1,1 @@
-"""Local MCP adapter for synthetic GMG fixtures."""
+"""GMG MCP adapters for hosted members and isolated local fixtures."""

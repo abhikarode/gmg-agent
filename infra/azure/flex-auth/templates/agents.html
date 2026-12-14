@@ -1,0 +1,42 @@
+<section class="search agent-grant" aria-labelledby="grant-title">
+  {% if agent_request %}
+    <p class="agent-kicker">Permission request · <span lang="mr">परवानगी</span></p>
+    <h2 id="grant-title">Connect <bdi>{{ agent_request.name }}</bdi> to GMG?</h2>
+    <p class="agent-host">This app will receive access at <strong dir="ltr">{{ agent_host }}</strong></p>
+    <p>The app chose its own name. Only continue if you started this request and recognize the address above.</p>
+    <div class="agent-scope">
+      <h3>What you’re sharing for 7 days</h3>
+      <p>The app can search GMG website profiles and LinkedIn contacts by full name or expertise, read professional details and LinkedIn links, and look up programs and events.</p>
+      <p>It cannot see email addresses or phone numbers, change your profile, or send messages.</p>
+    </div>
+    <p class="entry-copy">Your agent may retain results. You can stop future access anytime in <strong>Connected apps</strong>.</p>
+    <form method="post" class="search-row" action="/api/desk/agents">
+      <input type="hidden" name="proof" value="{{ agent_proof }}">
+      <button class="action" name="choice" value="allow">Allow read access</button>
+      <button class="quiet" name="choice" value="deny">Decline</button>
+    </form>
+  {% elif agent_error %}
+    <h2 id="grant-title">Connection unavailable</h2>
+    <p role="alert">{{ agent_error }}</p>
+    <a class="quiet" href="/api/desk/agents">Back to connected apps</a>
+  {% else %}
+    <p class="agent-kicker">Member access · <span lang="mr">माझी खाती</span></p>
+    <h2 id="grant-title">Connected apps</h2>
+    {% if revoked %}<p class="agent-scope" role="status">All connected apps have lost access. You can reconnect them individually.</p>{% endif %}
+    <p>Use a compatible AI assistant to find GMG members, LinkedIn contacts, expertise, programs and events.</p>
+    <ol>
+      <li>In your assistant, add a remote MCP server using Streamable HTTP and OAuth.</li>
+      <li>Copy this server address into the setup.</li>
+    </ol>
+    <code class="agent-host" dir="ltr">{{ agent_endpoint }}</code>
+    <ol start="3"><li>Sign in with LinkedIn and check the return address before granting read access.</li></ol>
+    <p class="entry-copy">Try asking “Who can help me with startup funding?” or <span lang="mr">“पुण्यात कोणाला कृत्रिम बुद्धिमत्तेचा अनुभव आहे?”</span></p>
+    <hr>
+    <h3>Stop sharing</h3>
+    <p>Access expires after 7 days. Disconnecting all apps stops future requests immediately. It cannot erase results already saved by an app.</p>
+    <form method="post" action="/api/desk/agents">
+      <input type="hidden" name="proof" value="{{ agent_proof }}">
+      <button class="quiet" name="choice" value="revoke">Disconnect all apps</button>
+    </form>
+  {% endif %}
+</section>

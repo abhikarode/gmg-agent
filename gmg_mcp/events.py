@@ -11,6 +11,7 @@ from mcp.server.lowlevel import Server
 from mcp.shared.exceptions import MCPError
 from starlette.applications import Starlette
 
+from . import programs as catalog
 from .server import tool_error
 
 LIST_EVENTS = "gmg_list_events"
@@ -79,6 +80,8 @@ def _normalize(records: Iterable[EventRecord], now: datetime) -> dict[str, dict[
 def create_events_app(
     source: Callable[[], Iterable[EventRecord]],
     clock: Callable[[], datetime],
+    *,
+    programs: Iterable[catalog.Program] | None = None,
 ) -> Starlette:
     """Refresh on each tool call using a synchronous local source and an aware UTC clock.
 
@@ -86,13 +89,17 @@ def create_events_app(
     previous normalized snapshot, including its original load timestamp.
     """
     snapshot = None
+    records = tuple(programs) if programs is not None else None
+    tools = TOOLS if records is None else [*TOOLS, *catalog.TOOLS]
 
     async def list_tools(ctx, params):
-        return types.ListToolsResult(tools=TOOLS)
+        return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx, params):
         nonlocal snapshot
         arguments = params.arguments or {}
+        if records is not None and params.name in (catalog.FIND, catalog.GET):
+            return catalog.program_result(records, params.name, arguments)
         if params.name == LIST_EVENTS:
             if arguments:
                 return tool_error("INVALID_ARGUMENTS")
