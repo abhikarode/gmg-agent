@@ -1,0 +1,20 @@
+{
+  "name": "gmg-member-pilot",
+  "interface": {
+    "displayName": "Garje Marathi Global"
+  },
+  "plugins": [
+    {
+      "name": "gmg-community-desk",
+      "source": {
+        "source": "local",
+        "path": "./plugins/gmg-community-desk"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

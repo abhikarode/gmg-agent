@@ -140,6 +140,16 @@ test("LinkedIn sign-in through the Flex HTTP adapter", { timeout: 60_000 }, asyn
                 }
                 await testLocationChanges(page);
                 await page.setViewportSize({ width: 320, height: 800 });
+                const agents = desk + "/api/desk/agents";
+                const ticket = engine.name()[0].repeat(43);
+                const finish = "https://fixture-agent.azurewebsites.net/finish?ticket=" + ticket;
+                await page.route(finish, route => route.fulfill({ contentType: "text/plain", body: "Grant returned" }));
+                await page.goto(agents + "?ticket=" + ticket);
+                await page.getByRole("button", { name: "Allow read access" }).click();
+                await page.getByText("Grant returned").waitFor();
+                await page.goto(agents);
+                await page.getByRole("button", { name: "Disconnect all apps" }).click();
+                await page.getByText(/All connected apps have lost access/).waitFor();
                 const signOut = page.getByRole("button", { name: "Sign out" });
                 assert.equal(await accountName.innerText(), "Maya <QA> & Patil");
                 assert.equal(await page.locator("header").evaluate(header => header.scrollWidth <= header.clientWidth), true);

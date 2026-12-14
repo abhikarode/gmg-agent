@@ -616,3 +616,14 @@ form[data-pending][aria-busy="true"] {
   .card-info > :last-child { margin-inline-start: 0; }
   .results-pages { justify-content: space-between; gap: .5rem; }
 }
+
+.agent-grant { max-width: 46rem; margin: 1.3rem auto; overflow-wrap: anywhere; }
+.agent-grant h2 { font: 600 clamp(1.65rem, 4vw, 2.45rem)/1.12 Georgia, serif; }
+.agent-grant h3 { margin: .4rem 0; }
+.agent-grant .agent-kicker { color: var(--accent); font-weight: 750; margin: 0 0 .7rem; }
+.agent-host { display: block; padding: .9rem 1rem; background: var(--soft); border-left: .25rem solid var(--accent); }
+.agent-grant ol { padding-left: 1.45rem; }
+.agent-grant li + li { margin-top: .5rem; }
+.agent-scope { border-block: 1px solid var(--line); padding-block: .85rem; }
+.agent-scope p { margin: .5rem 0; }
+.agent-grant hr { border: none; border-top: 1px solid var(--line); margin-block: 1.6rem; }

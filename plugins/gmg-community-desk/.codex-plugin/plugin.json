@@ -1,0 +1,21 @@
+{
+  "name": "gmg-community-desk",
+  "version": "0.1.0",
+  "description": "Find GMG members, expertise, programs and events with your own read-only membership access.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "GMG Community Desk",
+    "shortDescription": "Look up GMG members, programs and events",
+    "developerName": "Garje Marathi Global",
+    "capabilities": [
+      "Read"
+    ],
+    "defaultPrompt": [
+      "Find GMG members with startup funding experience in the Bay Area."
+    ]
+  },
+  "author": {
+    "name": "Garje Marathi Global"
+  }
+}

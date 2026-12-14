@@ -36,6 +36,7 @@
     </div>
     {% if tool_labels %}
     {% set opening_messages = {
+      'agents': 'Opening connected apps…',
       'people': 'Opening expertise search…',
       'ask': 'Opening Ask GMG…',
       'opportunities': 'Loading opportunities…',
@@ -91,6 +92,8 @@
       </section>
     {% elif unavailable %}
       <p role="alert">Member search is temporarily unavailable. <a href="/api/desk">Try again</a>.</p>
+    {% elif tool == 'agents' %}
+      {% include "agents.html" %}
     {% elif tool == 'projects' %}
       {% include "projects.html" %}
     {% elif tool %}

@@ -1,0 +1,165 @@
+"""Exercise the hosted transport with isolated synthetic identities and no Azure calls."""
+
+import base64
+from copy import deepcopy
+from hashlib import sha256
+from itertools import count
+import secrets
+import unittest
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from starlette.testclient import TestClient
+
+from agent_grants import SCOPE, decide, digest, generation
+from gmg_mcp.hosted import Roster, create_app, from_env
+from gmg_mcp.member_tools import MemberDirectory
+
+ORIGIN = "https://agent.example.org"
+DESK = "https://desk.example.org"
+RETURN = "http://127.0.0.1:5678/cb"
+MEMBER = "fixture-profile"
+KEY = "c" * 64
+
+
+class Records:
+    def __init__(self):
+        self.data = {}
+        self.ids = count(1)
+
+    def get(self, key):
+        return deepcopy(self.data.get(key, (None, None)))
+
+    def put(self, key, row, version=None):
+        if version != self.get(key)[1]:
+            return False
+        self.data[key] = deepcopy(row), next(self.ids)
+        return True
+
+    def consume(self, key, version):
+        if version != self.get(key)[1]:
+            return False
+        del self.data[key]
+        return True
+
+
+class Membership:
+    enabled = True
+
+    def current(self, key, owner):
+        if self.enabled and key == KEY and owner == digest(MEMBER):
+            return {"sha256": "snapshot", "roster_sha256": "roster"}
+
+    def directory(self, snapshot, roster):
+        assert (snapshot, roster) == ("snapshot", "roster")
+        return MemberDirectory([{"name": "Test Person", "visible_to_members": True, "email": "private@example.org"}])
+
+
+class HostedTests(unittest.TestCase):
+    def setUp(self):
+        self.tokens, self.grants, self.roster = Records(), Records(), Membership()
+        self.app = create_app(ORIGIN, DESK, self.grants, self.tokens, self.roster, member_daily=2)
+        self.c = self.enterContext(TestClient(self.app, base_url=ORIGIN, follow_redirects=False))
+        self.reg = {"client_name": "Synthetic connector", "redirect_uris": [RETURN],
+                    "grant_types": ["authorization_code","refresh_token"], "token_endpoint_auth_method": "none"}
+        self.verifier = secrets.token_urlsafe(40)
+
+    def consent(self, allow=True):
+        r = self.c.post("/register", json=self.reg)
+        self.assertEqual(r.status_code, 201, r.text)
+        self.client_id = r.json()["client_id"]
+        args = {"client_id": self.client_id, "redirect_uri": RETURN, "resource": ORIGIN + "/mcp"}
+        challenge = base64.urlsafe_b64encode(sha256(self.verifier.encode()).digest()).decode().rstrip("=")
+        r = self.c.get("/authorize", params={**args, "code_challenge": challenge, "code_challenge_method": "S256",
+                                             "response_type": "code", "state": "request-1", "scope": SCOPE})
+        self.assertEqual(r.status_code, 302, r.text)
+        self.assertTrue(r.headers["location"].startswith(DESK+"/api/desk/agents?ticket="))
+        ticket = parse_qs(urlsplit(r.headers["location"]).query)["ticket"][0]
+        self.assertTrue(decide(self.grants, ticket, ORIGIN, {"rosterKey": KEY}, MEMBER, allow))
+        self.assertFalse(decide(self.grants, ticket, ORIGIN, {"rosterKey": KEY}, MEMBER, True))
+        finish = "/finish?ticket=" + ticket
+        with TestClient(create_app(ORIGIN, DESK, self.grants, self.tokens, self.roster), base_url=ORIGIN) as other:
+            self.assertEqual(other.get(finish).status_code, 400)
+        r = self.c.get(finish)
+        self.assertEqual(r.status_code, 303, r.text)
+        self.assertEqual(self.c.get(finish).status_code, 400)
+        result = parse_qs(urlsplit(r.headers["location"]).query)
+        self.assertEqual(result["state"], ["request-1"])
+        self.assertEqual(result["iss"], [ORIGIN])
+        if not allow:
+            self.assertNotIn("code", result)
+            self.assertEqual(result["error"], ["access_denied"])
+            return
+        return {**args, "code": result["code"][0], "grant_type": "authorization_code", "code_verifier": self.verifier}
+
+    def exchange(self):
+        args = self.consent()
+        self.assertEqual(self.c.post("/token", data={**args, "code_verifier": "x"*60}).status_code, 400)
+        self.assertEqual(self.c.post("/token", data={**args, "resource": DESK}).status_code, 400)
+        r = self.c.post("/token", data=args)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.c.post("/token", data=args).status_code, 400)
+        return r.json()
+
+    def rpc(self, token, method="tools/list", params=None):
+        return self.c.post("/mcp", json={"jsonrpc":"2.0","id":1,"method":method,"params": params or {}},
+                           headers={"Accept":"application/json, text/event-stream", "Authorization": "Bearer "+token})
+
+    def test_discovery_and_inputs(self):
+        self.assertEqual(self.c.get("/healthz").json(), {"status": "ok"})
+        self.assertEqual(self.c.get("/.well-known/oauth-protected-resource/mcp").json()["resource"], ORIGIN+"/mcp")
+        auth = self.c.get("/.well-known/oauth-authorization-server").json()
+        self.assertIn("none", auth["token_endpoint_auth_methods_supported"])
+        self.assertTrue(auth["authorization_response_iss_parameter_supported"])
+        self.assertEqual(self.rpc("wrong").status_code, 401)
+        self.assertEqual(self.c.post("/mcp", json={}, headers={"Origin":DESK}).status_code, 403)
+        self.assertEqual(self.c.post("/mcp", content=b"1"*17000).status_code, 413)
+        self.assertEqual(self.c.post("/register",json={**self.reg,"redirect_uris":["http://example.org"]}).status_code,400)
+        self.assertEqual(self.c.post("/register",json={**self.reg,"scope":"gmg:partner:read"}).status_code,400)
+        with patch.dict("os.environ", {"GMG_MCP_ENABLED":"0"}):
+            with TestClient(from_env()) as client:
+                self.assertEqual(client.post("/mcp").status_code, 503)
+
+    def test_refusal(self):
+        self.consent(False)
+
+    def test_member_scopes_limit_and_revocation(self):
+        tokens = self.exchange()
+        token = tokens["access_token"]
+        tools = self.rpc(token).json()["result"]["tools"]
+        self.assertEqual({i["name"] for i in tools}, {"gmg_find_member","gmg_find_expertise","gmg_list_events",
+                                                      "gmg_get_event","gmg_find_programs","gmg_get_program"})
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
+        args = {"name": "gmg_find_member", "arguments":{"name":"Test Person"}}
+        result = self.rpc(token,"tools/call",args)
+        self.assertNotIn("private@",result.text)
+        self.assertEqual(result.json()["result"]["structuredContent"]["members"][0]["name"],"Test Person")
+        self.assertIn("error", self.rpc(token,"tools/call",{"name":"gmg_fixture_lookup"}).json())
+        self.assertIn("Test Person",self.rpc(token,"tools/call",args).text)
+        self.assertIn("DAILY_LIMIT_REACHED",self.rpc(token,"tools/call",args).text)
+        self.roster.enabled = False
+        self.assertEqual(self.rpc(token).status_code,401)
+        self.roster.enabled = True
+        generation(self.grants,digest(MEMBER),revoke=True)
+        self.assertEqual(self.rpc(token).status_code,401)
+        self.assertEqual(self.c.post("/token",data={"client_id": self.client_id,"grant_type":"refresh_token",
+                                                    "refresh_token":tokens["refresh_token"]}).status_code,400)
+
+    def test_refresh_rotation_and_revoke(self):
+        tokens = self.exchange()
+        refresh = {"client_id":self.client_id,"grant_type":"refresh_token","refresh_token":tokens["refresh_token"]}
+        r = self.c.post("/token", data=refresh)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(self.c.post("/token", data=refresh).status_code,400)
+        token = r.json()["access_token"]
+        self.assertEqual(self.rpc(token).status_code,200)
+        self.assertEqual(self.c.post("/revoke",data={"token": token, "client_id":self.client_id}).status_code,200)
+        self.assertEqual(self.rpc(token).status_code,401)
+
+    def test_live_projection_excludes_nonmembers_and_hidden_profiles(self):
+        source = Roster(None)
+        rows = [{"unique_profile_id": mid, "name":"Test Person"} for mid in ("A","B","C")]
+        rows[1]["visible_to_members"] = False
+        with patch.object(source, "entries", return_value={"1":"A","2":"B"}), \
+                patch("gmg_mcp.hosted.load_snapshot_version",return_value={"users":rows}):
+            self.assertEqual(len(source.directory("snapshot","roster").find_member("Test Person")),1)

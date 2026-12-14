@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gmg-community-desk",
+  "version": "0.1.0",
+  "description": "Find GMG members, expertise, programs and events with your own read-only membership access.",
+  "author": {
+    "name": "Garje Marathi Global"
+  }
+}

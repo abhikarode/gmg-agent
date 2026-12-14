@@ -28,6 +28,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from joserfc.errors import JoseError
 from requests.exceptions import RequestException
 
+import agent_grants
 from azure_storage import runtime_identity, storage_endpoint
 from directory_snapshot import pin_generation
 from member_desk import (
@@ -298,6 +299,10 @@ def start():
     session.permanent = True
     session["starting"] = True
     session["desk"] = use_desk
+    if use_desk and agent_enabled() and "agent" in request.args:
+        agent = request.args["agent"]
+        if agent == "manage" or agent_grants.RANDOM.fullmatch(agent):
+            session["agent"] = agent
     if use_desk and request.args.get("trace") == "1" and desk_trace_open():
         session["desk_trace"] = True
     try:
@@ -399,6 +404,8 @@ def callback():
             desk_profile(identity, claims, token, details)
             code = token_urlsafe(32)
             ticket = {"identity": identity, "binding": binding, "expires": int(time()) + relay_lifetime}
+            if session.get("agent"):
+                ticket["agent"] = session["agent"]
             if session.get("desk_trace") is True:
                 ticket["trace"] = True
             desk_relay_blob(code).upload_blob(json.dumps(ticket, ensure_ascii=False).encode(), overwrite=False)
@@ -456,7 +463,7 @@ def handoff_form(action, form_source, code):
     return response
 
 
-def desk_session_delivery(identity, *, trace=False):
+def desk_session_delivery(identity, *, trace=False, agent=None):
     # Deliver the cookie on a document response before navigating. A stale
     # browser cookie otherwise survives when a redirect's Set-Cookie is dropped.
     script = "window.location.replace(document.getElementById('continue-desk').href);"
@@ -465,7 +472,9 @@ def desk_session_delivery(identity, *, trace=False):
     encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()
     cookie = cipher.encrypt(encoded).decode().rstrip("=")
     desk_url = linkedin_desk_route
-    if trace and desk_trace_open():
+    if agent and agent_enabled() and (agent == "manage" or agent_grants.RANDOM.fullmatch(agent)):
+        desk_url = "/api/desk/agents" + ("?ticket=" + agent if agent != "manage" else "")
+    if not agent and trace and desk_trace_open():
         reference = token_hex(12)
         if write_desk_trace(reference, "issuance", "issued"):
             desk_url += f"&trace={desk_trace_signer.dumps(reference)}"
@@ -503,7 +512,7 @@ def desk_complete():
         blob.delete_blob(etag=data.properties.etag, match_condition=MatchConditions.IfNotModified)
         if not member_key(identity):
             return desk_page(status=403, denied=True)
-        return desk_session_delivery(identity, trace=ticket.get("trace") is True)
+        return desk_session_delivery(identity, trace=ticket.get("trace") is True, agent=ticket.get("agent"))
     except (ResourceNotFoundError, ResourceModifiedError, KeyError, TypeError, ValueError):
         return sign_in_error(401, True, expired=True)
     except (AzureError, OSError):
@@ -557,6 +566,8 @@ def desk_page(status=200, *, identity=None, member=None, **content):
             content["people_tab_route"] = home_route if people_enabled else people_route
         if projects_visible:
             labels["projects"] = "Projects & Requests"
+        if agent_enabled():
+            labels["agents"] = "Connected apps"
         content.update(tool_labels=labels, tools_script=tools_script, home_route=home_route,
                        search_route=url_for("desk", view="name" if people_enabled else None, tools=preview))
     response = make_response(render_template("desk.html", style=desk_css, landing=landing_origin,
@@ -612,6 +623,74 @@ def desk():
                          results=result_page(find_members(query), request.form.get("page", "")))
     except (AzureError, OSError, TypeError, ValueError):
         return desk_page(status=503, authorized=True, identity=identity, unavailable=True)
+
+
+def agent_enabled():
+    return bool(os.environ.get("GMG_MCP_STORAGE") and
+                re.fullmatch(r"https://[a-z0-9-]+[.]azurewebsites[.]net", os.getenv("GMG_MCP_ORIGIN", "")))
+
+
+@web.route("/api/desk/agents", methods=["GET", "POST"])
+def agent_access():
+    if not agent_enabled():
+        abort(404)
+    target = os.environ["GMG_MCP_ORIGIN"]
+    identity = desk_identity(cipher, current_desk_cookie())
+    ticket = request.args.get("ticket", "manage")
+    if ticket != "manage" and not agent_grants.RANDOM.fullmatch(ticket):
+        abort(400)
+    if request.method == "POST" and (not identity or request.headers.get("Origin") != origin):
+        abort(403)
+    if not identity:
+        return redirect(desk_start + "&agent=" + ticket, 303)
+    try:
+        member = member_key(identity)
+        if not member:
+            return desk_page(status=403, denied=True)
+        data = dict(authorized=True, identity=identity, member=member, tool="agents",
+                    agent_endpoint=target + "/mcp")
+        owner = agent_grants.digest(member)
+        signer = URLSafeTimedSerializer(web.secret_key, salt="agent-grant-v1",
+                                        signer_kwargs={"digest_method": hashlib.sha256})
+        store = agent_grants.records(os.environ["GMG_MCP_STORAGE"])
+        if request.method == "POST":
+            try:
+                proof = signer.loads(request.form.get("proof", ""), max_age=600)
+            except BadData:
+                abort(403)
+            if proof["session"] != agent_grants.digest(current_desk_cookie()):
+                abort(403)
+            choice = request.form.get("choice")
+            ticket = proof["ticket"]
+            if choice == "revoke" and ticket == "manage":
+                agent_grants.generation(store, owner, revoke=True)
+                return redirect("/api/desk/agents?revoked=1", 303)
+            if choice not in ("allow", "deny") or ticket == "manage":
+                abort(400)
+            if agent_grants.decide(store, ticket, target, identity, member, choice == "allow"):
+                # The client callback is validated by the MCP service. The Desk can
+                # only return the browser to our fixed first-party service.
+                destination = target + "/finish?ticket=" + ticket
+                script = "location.replace(document.querySelector('a').href);"
+                signature = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+                reply = make_response(f'<html lang="en"><meta charset="utf-8"><title>Returning to your agent</title>'
+                                      f'<a href="{destination}">Return to your agent</a><script>{script}</script></html>')
+                reply.headers["Content-Security-Policy"] = (
+                    f"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-{signature}'")
+                return reply
+            return desk_page(410, **data, agent_error="This request expired. Start again in your assistant.")
+        if ticket != "manage":
+            row, _ = agent_grants.pending_request(store, ticket, target)
+            if not row:
+                return desk_page(410, **data, agent_error="This request expired. Start again in your assistant.")
+            data.update(agent_request=row, agent_host=urlsplit(row["return"]).netloc)
+        proof = signer.dumps({"session": agent_grants.digest(current_desk_cookie()), "ticket": ticket})
+        response = desk_page(**data, agent_proof=proof, revoked=request.args.get("revoked") == "1")
+        # Keep Origin on form submissions without disclosing the ticket URL.
+        response.headers["Referrer-Policy"] = "origin"
+        return response
+    except (AzureError, OSError, KeyError, TypeError, ValueError):
+        return desk_page(503, agent_error="Please reconnect from your assistant in a few minutes.", tool="agents")
 
 
 @web.post("/api/desk/full")
