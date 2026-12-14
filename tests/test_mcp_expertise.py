@@ -109,7 +109,7 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
         with self.client(lambda: rows) as client:
             for phrases, names in [
                 (("AI", "artificial intelligence", "AI/ML"), ["AI Engineer", "Artificial intelligence"]),
-                (("supply chain management", "SCM", "supply chain"), ["Supply Chain Planner", "Procurement", "Logistics"]),
+                (("supply chain management", "SCM", "supply chain", "suppky chain management"), ["Supply Chain Planner", "Procurement", "Logistics"]),
             ]:
                 for phrase in phrases:
                     result = self.call(client, {"need": phrase, "location":"Bay Area"}, EXPERTISE)["structuredContent"]

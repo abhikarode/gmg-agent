@@ -143,6 +143,8 @@ class Candidate:
 def expertise_topic(need: str) -> str:
     """Recognize broad requests only. Keep specifics like AI governance with the planner."""
     text = TOPIC_PLACE.sub(" ", normalize(need))
+    # Correct common typing slips only in a query's full phrase. Never fuzzy-match profile evidence.
+    text = re.sub(r"\b(?:suply|suppy|suppky|suppply|supplly|suppyl)(?=[- ‐–]chains?\b)", "supply", text)
     for topic, pattern in TOPIC_DIRECT.items():
         remainder, count = pattern.subn(" ", text)
         if not count:

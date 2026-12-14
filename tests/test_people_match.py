@@ -96,6 +96,7 @@ class PeopleMatchTests(unittest.TestCase):
             member("Logistics", "Logistics", "Palo Alto"),
             member("Reported", "", "San Jose", _gmg_member_expertise=["Procurement, supply chain and logistics"]),
             member("Power", "Power Supply Engineer", "Oakland"),
+            member("Typo", "Suppky chain", "Oakland"),
             member("Retail", "Chain store management", "San Jose"),
             member("Split", "Supply", "San Jose", Specialization="Chain"),
             member("Separate", "Supply manager at Retail Chain", "Oakland"),
@@ -111,6 +112,8 @@ class PeopleMatchTests(unittest.TestCase):
             ("Procurement, supply chain and logistics", "Bay Area"),
             ("Supply‑chain management", "Bay Area"),
             ("Bay Area professionals who are experts in supply chain management", ""),
+            ("Use GMG desk and check bay area professionals who are experts in suppky chain management", ""),
+            ("suply-chain management", "Bay Area"),
             ("बे एरियात पुरवठा साखळी व्यवस्थापन", ""),
         ]:
             with self.subTest(need=need):
@@ -127,7 +130,7 @@ class PeopleMatchTests(unittest.TestCase):
 
     def test_specific_or_ambiguous_needs_are_left_for_the_planner(self):
         for need in ("AI governance", "AI for diagnostics", "AI engineer", "SCM implementation",
-                     "AI and supply chain", "chain management", "business intelligence",
+                     "AI and supply chain", "chain management", "business intelligence", "suppky", "suply chain for healthcare",
                      "logistics software", "mail", "supply chain for healthcare", "generative AI"):
             with self.subTest(need=need):
                 self.assertEqual(expertise_topic(need), "")
