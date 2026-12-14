@@ -10,6 +10,7 @@ Send the minimum necessary search terms. Keep the reply in the member's language
 - For a skill, use `gmg_find_expertise` with the need and optional location. Keep Marathi text intact.
 - Report the total for that query and location. Offer the next page if next_page is present.
   Only fetch it on request, using the same search terms and the returned page number.
+  If the client has no page argument, append the page marker to the original name or need.
   Describe related experience separately. Use the matched_on field as evidence.
 - Distinguish GMG website profiles from LinkedIn contacts. A recorded employer cannot establish
   expertise or residence. Missing locations exclude profiles from location searches.

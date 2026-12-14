@@ -1,5 +1,8 @@
 # Member agent access
 
+The [search revision](search-parity.md) supersedes the original website-only result rule.
+The roster restriction for callers remains in force.
+
 ## Constitution and scope
 Keep the Desk and the independent HTTPS service on Flex. Preserve the existing LinkedIn sign-in, current GMG roster check and existing Desk directory. No partner billing, private exports, inference calls or unsolicited messages. Treat every client and every tool argument as untrusted. Provide an independent stop switch and keep the $10 pilot target.
 

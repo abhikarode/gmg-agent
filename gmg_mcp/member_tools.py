@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable
 from functools import cached_property
 import json
+import re
 from urllib.parse import unquote
 
 from mcp import types
@@ -14,6 +15,7 @@ from .responses import tool_error
 FIND_MEMBER = "gmg_find_member"
 FIND_EXPERTISE = "gmg_find_expertise"
 PAGE_SIZE = 10
+PAGE_SUFFIX = re.compile(r"\s*\[page ([0-9]{1,6})\]\s*\Z", re.IGNORECASE)
 PAGE = {"type": "integer", "minimum": 1, "maximum": 100000, "default": 1,
         "description": "Page number. Use next_page with unchanged search terms only when the user asks for more."}
 MEMBER_TOOLS = (
@@ -133,6 +135,17 @@ def member_result(name: str, arguments: dict, directory: DirectoryReader) -> typ
     page = arguments.get("page", 1)
     if type(page) is not int or not 1 <= page <= PAGE["maximum"]:
         return tool_error("INVALID_ARGUMENTS")
+    # Connected clients may cache the original tool schema and silently drop
+    # new arguments. Parse only our reserved terminal page marker. Never echo
+    # the search text or carry authorization in a continuation.
+    field = "name" if name == FIND_MEMBER else "need"
+    raw = arguments.get(field)
+    if isinstance(raw, str) and (suffix := PAGE_SUFFIX.search(raw)):
+        number = int(suffix[1])
+        if not 1 <= number <= PAGE["maximum"] or ("page" in arguments and page != number):
+            return tool_error("INVALID_ARGUMENTS")
+        page = number
+        arguments = {**arguments, field: raw[:suffix.start()]}
     if name == FIND_MEMBER and arguments.keys() - {"page"} == {"name"}:
         query = arguments["name"]
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:
@@ -162,6 +175,9 @@ def member_result(name: str, arguments: dict, directory: DirectoryReader) -> typ
         return tool_error("PAGE_OUT_OF_RANGE")
     payload = {"ranking": "directory", "members": members, "total": total, "page": page,
                "page_size": PAGE_SIZE, "next_page": page + 1 if start + PAGE_SIZE < total else None}
+    if payload["next_page"]:
+        payload["pagination"] = (f"If the page argument is unavailable, append ' [page {page + 1}]' "
+                                 f"to the original {field} and keep the same filters.")
     if place:
         payload["coverage"] = "Only profiles with a matching recorded location are included. Contacts without locations are excluded."
     return types.CallToolResult(

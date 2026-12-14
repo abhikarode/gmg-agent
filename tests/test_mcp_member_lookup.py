@@ -56,6 +56,9 @@ class DirectoryClient:
         total = len(expected) if total is None else total
         payload = {"ranking": "directory", "members": [{"source": "GMG website", **card} for card in expected],
                    "total": total, "page": page, "page_size": 10, "next_page": page+1 if page*10 < total else None}
+        if payload["next_page"]:
+            payload["pagination"] = (f"If the page argument is unavailable, append ' [page {page + 1}]' "
+                                     "to the original need and keep the same filters.")
         if located:
             payload["coverage"] = "Only profiles with a matching recorded location are included. Contacts without locations are excluded."
         self.assertEqual(result["structuredContent"], payload)
@@ -129,10 +132,14 @@ class MemberLookupTest(DirectoryClient, unittest.TestCase):
                 self.assert_error(self.call(client, {"name": SAM["name"], "page": page}), "INVALID_ARGUMENTS")
             reader.assert_not_called()
             args = {"name": SAM["name"], "page": 2}
-            self.assert_cards(self.call(client, args), [{**SAM_CARD, "location":"City 10"}], total=11, page=2)
+            result = self.call(client, args)
+            self.assert_cards(result, [{**SAM_CARD, "location":"City 10"}], total=11, page=2)
+            self.assertEqual(self.call(client, {"name":"Sam Example [page 2]"}), result)
+            self.assertIn("original name", self.call(client, {"name":"Sam Example"})["structuredContent"]["pagination"])
+            reader.reset_mock()
             self.roster.clear()
             self.assert_error(self.call(client, args), "ACCESS_DENIED")
-            reader.assert_called_once()
+            reader.assert_not_called()
 
     def test_denials_do_not_disclose_names_or_query_directory(self):
         reader = Mock(return_value=[SAM])

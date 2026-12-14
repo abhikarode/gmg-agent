@@ -72,6 +72,8 @@ queries. Related skills such as machine learning or procurement follow direct ma
 MCP cards include source and, when safe, matching evidence. Do not infer membership or
 credentials from a match. Other conversational requests can use model ranking in the web
 Desk. MCP uses the shared directory matcher without an additional model call.
+Older clients with cached argument schemas can append the returned page marker to the
+same name or need, for example `supply chain [page 2]`. Leave location unchanged.
 When a new connections snapshot is published, update GMG_FLEX_NETWORK_PILOT_SHA256 on
 both hosts together. An empty value disables the connections overlay.
 

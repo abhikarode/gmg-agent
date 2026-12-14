@@ -88,6 +88,20 @@ class ExpertiseTest(DirectoryClient, unittest.TestCase):
                                   total=22, page=page)
             self.assert_error(self.call(client, {"need":"accountant", "page":4}, EXPERTISE), "PAGE_OUT_OF_RANGE")
 
+    def test_cached_client_continuation_preserves_original_query_and_location(self):
+        rows = [{**LOCAL, "name": f"Local Person {i}"} for i in range(14)]
+        rows.append({**LOCAL, "current-city":"Los Angeles"})
+        with self.client(lambda: rows) as client:
+            args = {"need":"artificial intelligence", "location":"Bay Area"}
+            first = self.call(client, args, EXPERTISE)["structuredContent"]
+            self.assertIn(" [page 2]", first["pagination"])
+            second = self.call(client, {**args, "page":2}, EXPERTISE)
+            self.assertEqual(self.call(client, {**args, "need":"artificial intelligence [page 2]"}, EXPERTISE), second)
+            self.assertEqual(second["structuredContent"]["total"], 14)
+            self.assertEqual(len(second["structuredContent"]["members"]), 4)
+            for invalid in ({"need":"[page 2]"}, {"need":"AI [page 0]"}, {"need":"AI [page 2]", "page":3}):
+                self.assert_error(self.call(client, invalid, EXPERTISE), "INVALID_ARGUMENTS")
+
     def test_same_bay_area_matches_for_expanded_and_short_forms(self):
         rows = [{**LOCAL, "name": title, "Specialization": title, "work_experiences": []}
                 for title in ("AI Engineer", "Artificial intelligence", "Business Intelligence",
