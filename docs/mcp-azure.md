@@ -47,9 +47,14 @@ retention policy are still needed before opening those workflows. No customer is
   at most seven days from approval. Registration expires at 30 days. The service
   checks expiration synchronously. Storage cleanup is asynchronous after one day for
   requests and 32 days for token records. Disconnect advances a persistent member marker.
-- UTC-day caps are 30 calls per member across agents and 200 across the service,
-  plus separate limits of 200 registrations and 500 authorization requests. Under contention,
-  failures can count. Stop on DAILY_LIMIT_REACHED. Limit calls to narrow questions.
+- Each member can make up to 500 tool calls per UTC day across connected agents.
+  The service shares 2,000 calls per UTC day and 10,000 per UTC calendar month.
+  Use `GMG_MCP_MEMBER_DAILY`, `GMG_MCP_DAILY` and `GMG_MCP_MONTHLY` to lower these limits.
+  Stop on `DAILY_LIMIT_REACHED` or `MONTHLY_LIMIT_REACHED`. The response gives the scope,
+  limit and UTC reset timestamp. Concurrent counter conflicts can return `SERVICE_BUSY`.
+  Reservations are sequential and failures can count against earlier counters. Daily counts
+  survive the upgrade. The first month counts from activation. Keep lookups targeted.
+  Separate daily limits remain at 200 registrations and 500 authorization requests.
 - The app records bounded tool and outcome categories. Keep HTTP payload, header, raw
   URL, identity and OAuth logging off. Monitor Flex instance count, memory, on-demand
   execution count and units. Check HTTP status and latency from the user network.
@@ -151,24 +156,25 @@ The model ignores free allocations and nonprofit credit. One 2 GB always-ready i
 would cost about $26.28 in idle baseline alone at $0.000005/GB-second for 730 hours.
 Keep warm=false. The pilot uses no paid inference and adds no analytics workspace.
 
-Estimate 30 days, five HTTP executions per tool call, four writes and 22 reads per call,
-one GB Hot LRS, zero extra log ingestion and negligible transfer. In USD, with D daily calls
+Assume five HTTP executions per tool call, five writes and 23 reads per call,
+one GB Hot LRS, zero extra log ingestion and negligible transfer. In USD, with N monthly calls
 and S billed seconds per HTTP execution, approximate incremental spend is
 
 ```text
-30 × D × (5 × S × 2 × 0.000037 + 5 × 0.0000004 + 4 × 0.05/10000 + 22 × 0.004/10000) + 0.0184
+N × (5 × S × 2 × 0.000037 + 5 × 0.0000004 + 5 × 0.05/10000 + 23 × 0.004/10000) + 0.0184
 ```
 
-| Daily calls | Billed seconds | Monthly incremental estimate |
+| Monthly calls | Billed seconds per execution | Monthly incremental estimate |
 | ---: | ---: | ---: |
-| 100 | 1 | $1.22 |
-| 200 | 1 | $2.42 |
-| 200 | 2 | $4.64 |
+| 1,000 | 0.385 | $0.20 |
+| 10,000 | 0.385 | $1.80 |
+| 10,000 | 1 | $4.08 |
+| 10,000 | 2 | $7.78 |
 
-These figures exclude the existing Desk, extraordinary traffic, abuse, transfer and retries.
-For two equal hypothetical organizations sharing 200 daily calls, that is approximately
-$1.21–$2.32 per organization. One possible evaluation plan is two invitation-only organizations
-with 100 daily calls each, sharing the cap. No organization is enrolled. Confirm invoicing,
+The 0.385-second scenario uses the December 14 pilot average across 233 HTTP executions
+(179.5 GB-seconds at 2 GB, including onboarding). This is a small sample. Five days at
+the 2,000-call peak exhaust the monthly pool. These estimates exclude the existing Desk,
+extraordinary traffic, abuse, transfer and retries. No partner organization is enrolled. Confirm invoicing,
 pricing, privacy terms and [nonprofit eligibility](https://www.microsoft.com/en-us/nonprofits/faq)
 with the owner before charging or relying on grants. The resource group's $10 budget alerts
 are delayed. Tool caps do not bound all HTTP costs.

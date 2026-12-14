@@ -14,11 +14,14 @@ param warm bool = false
 @description('Kill switch for the MCP application. Set false to deny calls without deleting stored state.')
 param enabled bool = true
 @minValue(1)
-@maxValue(500)
-param dailyLimit int = 200
+@maxValue(2000)
+param dailyLimit int = 2000
 @minValue(1)
-@maxValue(30)
-param memberDailyLimit int = 30
+@maxValue(500)
+param memberDailyLimit int = 500
+@minValue(1)
+@maxValue(10000)
+param monthlyLimit int = 10000
 
 var origin = 'https://${name}.azurewebsites.net'
 
@@ -219,6 +222,7 @@ resource worker 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'GMG_BLOB_ACCOUNT_URL', value: directoryStorage.properties.primaryEndpoints.blob }
         { name: 'GMG_MCP_DAILY', value: string(dailyLimit) }
         { name: 'GMG_MCP_MEMBER_DAILY', value: string(memberDailyLimit) }
+        { name: 'GMG_MCP_MONTHLY', value: string(monthlyLimit) }
       ]
     }
   }

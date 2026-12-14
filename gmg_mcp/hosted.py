@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -31,6 +32,9 @@ from .responses import healthz, tool_error
 
 log = logging.getLogger("gmg.agent")
 MAX_BODY = 16384
+MEMBER_DAILY = 500
+SERVICE_DAILY = 2000
+SERVICE_MONTHLY = 10000
 MEMBER_NAMES = frozenset(tool.name for tool in MEMBER_TOOLS)
 TOOLS = [tool.model_copy(update={"annotations": types.ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
@@ -74,7 +78,29 @@ class Roster:
                                and not row["unique_profile_id"].startswith("gmg-directory:"))
 
 
-def execute(provider, roster, name, arguments, token, daily, member_daily):
+def reserve_lookup(store, subject, daily, member_daily, monthly):
+    # Use a single UTC instant for every counter, even across midnight. Keep the
+    # original day paths so changing limits never clears existing usage.
+    today = datetime.now(timezone.utc).date()
+    tomorrow = today + timedelta(days=1)
+    next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+    day = today.isoformat()
+    for bucket, period, limit, reset in (
+        ("member-" + subject, day, member_daily, tomorrow),
+        ("service", day, daily, tomorrow),
+        ("service", day[:7], monthly, next_month),
+    ):
+        result = reserve(store, bucket, limit, period)
+        if result is None:
+            return tool_error("SERVICE_BUSY")
+        if not result:
+            window = "DAILY" if period == day else "MONTHLY"
+            scope = "service" if bucket == "service" else "member"
+            return tool_error(f"{window}_LIMIT_REACHED scope={scope} limit={limit} resets={reset}T00:00:00Z")
+    return None
+
+
+def execute(provider, roster, name, arguments, token, daily, member_daily, monthly):
     # Recheck the grant and use its matched pointer for both authorization and projection.
     row = provider._get("access", token.token)
     if not row or row["owner"] != token.subject:
@@ -82,9 +108,9 @@ def execute(provider, roster, name, arguments, token, daily, member_daily):
     pointer = roster.current(row["key"], row["owner"])
     if not pointer:
         return tool_error("ACCESS_DENIED")
-    if not (reserve(provider.tokens, "member-" + token.subject, member_daily)
-            and reserve(provider.tokens, "service", daily)):
-        return tool_error("DAILY_LIMIT_REACHED")
+    denied = reserve_lookup(provider.tokens, token.subject, daily, member_daily, monthly)
+    if denied is not None:
+        return denied
     if name in MEMBER_NAMES:
         result = member_result(name, arguments, lambda: roster.directory(pointer["sha256"], pointer["roster_sha256"]))
     else:
@@ -167,7 +193,8 @@ class Boundary:
             browser_binding.reset(marker)
 
 
-def create_app(origin, desk, consent, tokens, roster, daily=500, member_daily=30):
+def create_app(origin, desk, consent, tokens, roster, daily=SERVICE_DAILY,
+               member_daily=MEMBER_DAILY, monthly=SERVICE_MONTHLY):
     provider = Provider(origin, desk, consent, tokens, roster.current)
 
     async def listed(ctx, params):
@@ -181,7 +208,7 @@ def create_app(origin, desk, consent, tokens, roster, daily=500, member_daily=30
             return tool_error("ACCESS_DENIED")
         try:
             result = await asyncio.to_thread(execute, provider, roster, params.name, params.arguments or {},
-                                             token, daily, member_daily)
+                                             token, daily, member_daily, monthly)
             log.info("tool=%s outcome=%s", params.name, "denied_or_error" if result.is_error else "ok")
             return result
         except Exception:
@@ -222,4 +249,6 @@ def from_env():
     endpoint = os.environ["GMG_MCP_STORAGE"]
     return create_app(os.environ["GMG_MCP_ORIGIN"], os.environ["GMG_MCP_DESK"],
                       records(endpoint), records(endpoint, "tokens"), Roster(snapshot_container()),
-                      min(500, int(os.environ["GMG_MCP_DAILY"])), min(30, int(os.environ["GMG_MCP_MEMBER_DAILY"])))
+                      min(SERVICE_DAILY, int(os.environ["GMG_MCP_DAILY"])),
+                      min(MEMBER_DAILY, int(os.environ["GMG_MCP_MEMBER_DAILY"])),
+                      min(SERVICE_MONTHLY, int(os.getenv("GMG_MCP_MONTHLY", SERVICE_MONTHLY))))

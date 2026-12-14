@@ -21,9 +21,10 @@ ACCESS_TTL = 3600
 GRANT_TTL = 7 * 86400
 
 
-def reserve(store, bucket, limit):
-    """Durable per-UTC-day counters. Never retry a failed operation as a free call."""
-    name = "limits/" + datetime.now(timezone.utc).date().isoformat() + "/" + bucket
+def reserve(store, bucket, limit, period=None):
+    """Reserve once per operation. False means exhausted, None means write contention."""
+    period = period or datetime.now(timezone.utc).date().isoformat()
+    name = "limits/" + period + "/" + bucket
     for _ in range(5):
         data, etag = store.get(name)
         count = data["count"] if data else 0
@@ -31,7 +32,7 @@ def reserve(store, bucket, limit):
             return False
         if store.put(name, {"count": count + 1}, etag):
             return True
-    return False
+    return None
 
 
 class Provider:

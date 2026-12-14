@@ -2,6 +2,7 @@
 
 import base64
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 from itertools import count
 import secrets
@@ -144,6 +145,63 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(self.rpc(token).status_code,401)
         self.assertEqual(self.c.post("/token",data={"client_id": self.client_id,"grant_type":"refresh_token",
                                                     "refresh_token":tokens["refresh_token"]}).status_code,400)
+
+    def test_pilot_limits_keep_existing_counts_and_report_resets(self):
+        token = self.exchange()["access_token"]
+        other = self.exchange()["access_token"]
+        env = {"GMG_MCP_ENABLED": "1", "GMG_MCP_STORAGE": "fixture", "GMG_MCP_ORIGIN": ORIGIN,
+               "GMG_MCP_DESK": DESK, "GMG_MCP_MEMBER_DAILY": "501", "GMG_MCP_DAILY": "2001",
+               "GMG_MCP_MONTHLY": "10001"}
+        with patch.dict("os.environ", env), patch("gmg_mcp.hosted.records", side_effect=[self.grants, self.tokens]), \
+                patch("gmg_mcp.hosted.snapshot_container"), patch("gmg_mcp.hosted.Roster", return_value=self.roster):
+            app = from_env()
+        self.c = self.enterContext(TestClient(app, base_url=ORIGIN))
+        args = {"name": "gmg_find_member", "arguments": {"name": "Test Person"}}
+
+        def call(access=token):
+            return self.rpc(access, "tools/call", args).json()["result"]
+
+        def seed(bucket, value):
+            key = "limits/" + bucket
+            self.assertTrue(self.tokens.put(key, {"count": value}, self.tokens.get(key)[1]))
+
+        def blocked(access, message):
+            result = call(access)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["content"][0]["text"], message)
+
+        member = "2026-12-29/member-" + digest(MEMBER)
+        with patch("gmg_mcp.hosted.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 29, 23, 59, tzinfo=timezone.utc)
+            seed(member, 30)
+            seed("2026-12-29/service", 200)
+            self.assertEqual(call()["structuredContent"]["members"][0]["name"], "Test Person")
+            self.assertEqual(self.tokens.get("limits/" + member)[0]["count"], 31)
+            self.assertEqual(self.tokens.get("limits/2026-12-29/service")[0]["count"], 201)
+            seed(member, 499)
+            self.assertFalse(call()["isError"])
+            blocked(other, "DAILY_LIMIT_REACHED scope=member limit=500 resets=2026-12-30T00:00:00Z")
+            clock.now.return_value = datetime(2026, 12, 30, tzinfo=timezone.utc)
+            seed("2026-12-30/service", 1999)
+            self.assertFalse(call(other)["isError"])
+            blocked(token, "DAILY_LIMIT_REACHED scope=service limit=2000 resets=2026-12-31T00:00:00Z")
+            self.assertEqual(self.tokens.get("limits/2026-12/service")[0]["count"], 3)
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=timezone.utc)
+            seed("2026-12/service", 9999)
+            self.assertFalse(call()["isError"])
+            blocked(other, "MONTHLY_LIMIT_REACHED scope=service limit=10000 resets=2027-01-01T00:00:00Z")
+            clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
+            self.assertFalse(call()["isError"])
+
+    def test_limit_contention_does_not_report_exhaustion_or_return_data(self):
+        token = self.exchange()["access_token"]
+        args = {"name": "gmg_find_member", "arguments": {"name": "Test Person"}}
+        with patch.object(self.tokens, "put", return_value=False) as write:
+            result = self.rpc(token, "tools/call", args).json()["result"]
+            self.assertEqual(write.call_count, 5)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["content"][0]["text"], "SERVICE_BUSY")
+            self.assertNotIn("structuredContent", result)
 
     def test_refresh_rotation_and_revoke(self):
         tokens = self.exchange()
