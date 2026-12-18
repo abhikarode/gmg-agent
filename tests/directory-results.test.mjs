@@ -40,3 +40,47 @@ test("a reviewed LinkedIn profile summary has its own source label", () => {
   assert.equal(member.summary, "Builds tools for designers.");
   assert.equal(member.summarySource, "LinkedIn profile");
 });
+
+test("AC-001.1: trims leading and trailing spaces from the place", () => {
+  assert.equal(directoryQuery(" Bay Area ", "Design"), "Find members Bay Area Design");
+});
+
+test("AC-001.2: omits a place containing only spaces", () => {
+  assert.equal(directoryQuery("   ", "Design"), "Find members Design");
+});
+
+test("AC-001.3: collapses repeated spaces inside the term", () => {
+  assert.equal(directoryQuery("Bay Area", "Product   Design"), "Find members Bay Area Product Design");
+});
+
+test("AC-001.4: handles padded terms and empty places", () => {
+  assert.equal(directoryQuery("Bay Area", " Design "), "Find members Bay Area Design");
+  assert.equal(directoryQuery("", "Example Member"), "Find members Example Member");
+  assert.equal(directoryQuery("", " \tExample\n  Member "), "Find members Example Member");
+});
+
+test("AC-002.1: collapses runs of whitespace inside the place", () => {
+  assert.equal(directoryQuery("Bay   Area", "Design"), "Find members Bay Area Design");
+  assert.equal(directoryQuery("Bay\t\nArea", "Design"), "Find members Bay Area Design");
+});
+
+test("AC-002.2: omits a place containing a single space", () => {
+  assert.equal(directoryQuery(" ", "Design"), "Find members Design");
+});
+
+test("AC-002.3: exports a two-argument function that returns a query string", () => {
+  assert.equal(directoryQuery.length, 2);
+  assert.equal(typeof directoryQuery("Bay Area", "Design"), "string");
+  assert.equal(directoryQuery(" Bay Area ", " Design "), "Find members Bay Area Design");
+});
+
+test("AC-003.1: builds the query synchronously without calling fetch", (t) => {
+  const fetchStub = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("Unexpected fetch call");
+  });
+
+  const query = directoryQuery(" Bay Area ", "Design");
+  assert.equal(fetchStub.mock.callCount(), 0);
+  assert.equal(typeof query, "string");
+  assert.equal(query, "Find members Bay Area Design");
+});
