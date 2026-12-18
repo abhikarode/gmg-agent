@@ -12,7 +12,8 @@ export type DirectoryMember = {
 };
 
 export function directoryQuery(place: string, term: string) {
-  return `Find members ${[place, term.trim()].filter(Boolean).join(" ")}`;
+  const parts = [place, term].map((part) => part.trim().replace(/\s+/g, " "));
+  return `Find members ${parts.filter(Boolean).join(" ")}`;
 }
 
 export function cleanLinkedInProfile(url: string) {
